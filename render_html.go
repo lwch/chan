@@ -1,0 +1,98 @@
+package chanlun
+
+import (
+	_ "embed"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"io"
+	"sync"
+)
+
+//go:embed templates/chart.html
+var chartHTML string
+
+var parsedChartTemplate = sync.OnceValues(func() (*template.Template, error) {
+	return template.New("chart").Parse(chartHTML)
+})
+
+var chartFontCSS = sync.OnceValue(func() template.CSS {
+	return template.CSS(`@font-face{font-family:ChartChinese;src:url(data:font/ttf;base64,` + base64.StdEncoding.EncodeToString(chineseFont) + `) format("truetype");}`)
+})
+
+type htmlCandle struct {
+	Date                   string `json:"date"`
+	Open, High, Low, Close float64
+}
+
+type htmlPendingSegment struct {
+	Start, End Point
+}
+
+type htmlChart struct {
+	Candles       []htmlCandle        `json:"candles"`
+	Strokes       []Stroke            `json:"strokes"`
+	Segments      []Segment           `json:"segments"`
+	Centers       []Center            `json:"centers"`
+	StrokeCenters []StrokeCenter      `json:"strokeCenters"`
+	Pending       *htmlPendingSegment `json:"pending"`
+}
+
+// RenderHTML writes a self-contained, embeddable interactive chart fragment to w.
+// The chart supports zooming, panning, and inspecting individual candles.
+// An empty title omits the heading.
+func RenderHTML(w io.Writer, candles []Candle, title string) error {
+	if w == nil {
+		return fmt.Errorf("render HTML: nil writer")
+	}
+	if len(candles) == 0 {
+		return fmt.Errorf("render HTML: no candles")
+	}
+	result, err := Analyze(candles)
+	if err != nil {
+		return fmt.Errorf("render HTML: %w", err)
+	}
+	layout, _, _ := dateAxis(candles)
+	data := htmlChart{
+		Candles:       make([]htmlCandle, len(candles)),
+		Strokes:       result.Strokes,
+		Segments:      result.Segments,
+		Centers:       result.Centers,
+		StrokeCenters: result.StrokeCenters,
+	}
+	for i, candle := range candles {
+		if !candle.Date.IsZero() {
+			data.Candles[i].Date = candle.Date.Format(layout)
+		}
+		data.Candles[i].Open = candle.Open
+		data.Candles[i].High = candle.High
+		data.Candles[i].Low = candle.Low
+		data.Candles[i].Close = candle.Close
+	}
+	if start, end, ok := pendingSegment(result.Strokes, result.Segments); ok {
+		data.Pending = &htmlPendingSegment{Start: start, End: end}
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return fmt.Errorf("render HTML: encode data: %w", err)
+	}
+	tmpl, err := parsedChartTemplate()
+	if err != nil {
+		return fmt.Errorf("render HTML: parse template: %w", err)
+	}
+	// json.Marshal escapes HTML-sensitive characters before embedding in script.
+	page := struct {
+		Data    template.JS
+		FontCSS template.CSS
+		Title   string
+	}{
+		Data:    template.JS(encoded),
+		FontCSS: chartFontCSS(),
+		Title:   title,
+	}
+	if err := tmpl.Execute(w, page); err != nil {
+		return fmt.Errorf("render HTML: write: %w", err)
+	}
+	return nil
+}

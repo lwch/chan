@@ -1,0 +1,858 @@
+package chanlun
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/font/sfnt"
+)
+
+func htmlTestCandles() []Candle {
+	turns := []float64{0, 10, 5, 12, 7, 9, 4, 8, 2, 6, 3, 7, 4, 6, 3}
+	prices := []float64{1, turns[0]}
+	for i := 1; i < len(turns); i++ {
+		for step := 1; step <= 4; step++ {
+			prices = append(prices, turns[i-1]+(turns[i]-turns[i-1])*float64(step)/4)
+		}
+	}
+	prices = append(prices, turns[len(turns)-1]+1)
+	candles := make([]Candle, len(prices))
+	for i, p := range prices {
+		candles[i] = Candle{
+			Date: time.Date(2024, 1, 1+i, 0, 0, 0, 0, time.UTC),
+			Open: p, High: p + 0.1, Low: p - 0.1, Close: p,
+		}
+	}
+	return candles
+}
+
+func TestRenderHTMLData(t *testing.T) {
+	candles := htmlTestCandles()
+	result, err := Analyze(candles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, candles, `标题 <script>alert("x")</script>`); err != nil {
+		t.Fatal(err)
+	}
+	html := output.String()
+	if regexp.MustCompile(`(?i)(<!doctype|</?(html|head|body|title|meta)[\s/>])`).MatchString(html) {
+		t.Fatal("HTML fragment must not contain document-level tags")
+	}
+	if !strings.Contains(html, `<h2 data-role="title">标题 &lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</h2>`) {
+		t.Fatal("title missing or not HTML-escaped")
+	}
+	if strings.Contains(html, `data-role="range"`) {
+		t.Fatal("HTML fragment must not display the candle count")
+	}
+	if !strings.Contains(html, `data:font/ttf;base64,`) || strings.Contains(html, "ZgotmplZ") ||
+		strings.Contains(html, `<script src=`) {
+		t.Fatal("HTML must contain a usable embedded font and no external script")
+	}
+	const prefix = "const data = "
+	start := strings.Index(html, prefix)
+	if start < 0 {
+		t.Fatal("chart data missing from HTML")
+	}
+	rest := html[start+len(prefix):]
+	end := strings.Index(rest, ";\n")
+	if end < 0 {
+		t.Fatal("chart data terminator missing")
+	}
+	var data htmlChart
+	if err := json.Unmarshal([]byte(rest[:end]), &data); err != nil {
+		t.Fatalf("invalid chart data: %v", err)
+	}
+	if len(data.Candles) != len(candles) || data.Candles[0].Date != "2024-01-01" ||
+		data.Candles[0].Open != candles[0].Open || data.Candles[0].High != candles[0].High ||
+		data.Candles[0].Low != candles[0].Low || data.Candles[0].Close != candles[0].Close {
+		t.Fatalf("incorrect candle data: %+v", data.Candles)
+	}
+	if !reflect.DeepEqual(data.Strokes, result.Strokes) ||
+		!reflect.DeepEqual(data.Segments, result.Segments) ||
+		!reflect.DeepEqual(data.Centers, result.Centers) ||
+		!reflect.DeepEqual(data.StrokeCenters, result.StrokeCenters) {
+		t.Fatalf("chart structures differ from analysis: %+v", data)
+	}
+	startPoint, endPoint, ok := pendingSegment(result.Strokes, result.Segments)
+	if !ok || data.Pending == nil || data.Pending.Start != startPoint || data.Pending.End != endPoint {
+		t.Fatalf("incorrect pending segment: %+v", data.Pending)
+	}
+}
+
+func TestRenderHTMLErrors(t *testing.T) {
+	candles := []Candle{{Open: 1, High: 2, Low: 0, Close: 1}}
+	if err := RenderHTML(nil, candles, "标题"); err == nil {
+		t.Fatal("expected nil writer error")
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, nil, "标题"); err == nil || output.Len() != 0 {
+		t.Fatalf("expected empty-input error without output: %v", err)
+	}
+	if err := RenderHTML(&output, []Candle{{Open: 3, High: 2, Low: 0}}, "标题"); err == nil || output.Len() != 0 {
+		t.Fatalf("expected invalid candle error without output: %v", err)
+	}
+	if err := RenderHTML(failingWriter{io.ErrClosedPipe}, candles, "标题"); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("expected writer error, got %v", err)
+	}
+	if err := RenderHTML(&output, candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), `<h2 data-role="title">`) {
+		t.Fatal("empty title must not create a heading")
+	}
+}
+
+func TestRenderHTMLConcurrent(t *testing.T) {
+	for i := 0; i < 8; i++ {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			title := "chart " + t.Name() + ` <unsafe>`
+			var output bytes.Buffer
+			if err := RenderHTML(&output, htmlTestCandles(), title); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(output.String(), "chart "+t.Name()+" &lt;unsafe&gt;") {
+				t.Fatal("missing or unescaped chart title")
+			}
+		})
+	}
+}
+
+func TestRenderHTMLHoverCacheHiDPI(t *testing.T) {
+	browser := os.Getenv("CHAN_CHROMIUM")
+	if browser == "" {
+		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, htmlTestCandles(), "测试"); err != nil {
+		t.Fatal(err)
+	}
+	const setup = `<script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.textDraws = 0;
+const drawText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(...args) {
+  window.textDraws++;
+  return drawText.apply(this, args);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  try {
+    const check = (ok, message) => { if (!ok) throw new Error(message); };
+    check(window.devicePixelRatio === 1.25, "unexpected device pixel ratio");
+    const root = document.querySelector(".chanlun-chart");
+    const el = role => root.querySelector('[data-role="' + role + '"]');
+    const canvas = el("chart"), ctx = canvas.getContext("2d");
+    const before = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const rect = canvas.getBoundingClientRect();
+    window.textDraws = 0;
+    canvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: rect.left + canvas.clientWidth / 2, clientY: rect.top + canvas.clientHeight / 2
+    }));
+    check(!el("tooltip").hidden && window.textDraws === 0, "hover redrew the static scene");
+    canvas.dispatchEvent(new PointerEvent("pointerleave"));
+    const restored = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const mismatch = before.findIndex((value, i) => value !== restored[i]);
+    check(el("tooltip").hidden && window.textDraws === 0 && mismatch < 0,
+      "hover did not restore the scene exactly: mismatch=" + mismatch + " text=" + window.textDraws +
+      " before=" + before[mismatch] + " after=" + restored[mismatch]);
+    canvas.setPointerCapture = () => {};
+    for (const [kind, fraction] of [["pointerdown", 0.3], ["pointermove", 0.7], ["pointercancel", 0.7]]) {
+      canvas.dispatchEvent(new PointerEvent(kind, {pointerId: 7, button: 0,
+        clientX: rect.left + canvas.clientWidth * fraction, clientY: rect.top + canvas.clientHeight / 2}));
+    }
+    const afterCancel = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    check(window.textDraws === 0 && before.every((value, i) => value === afterCancel[i]),
+      "cancelled selection did not restore the cached scene");
+    root.style.setProperty("--chart-bg", "#f0e0d0");
+    canvas.dispatchEvent(new PointerEvent("pointermove", {
+      clientX: rect.left + canvas.clientWidth / 2, clientY: rect.top + canvas.clientHeight / 2
+    }));
+    let bg = ctx.getImageData(0, 0, 1, 1).data;
+    check(window.textDraws > 0 && bg[0] === 240 && bg[1] === 224 && bg[2] === 208,
+      "host palette change did not invalidate the scene");
+    root.style.removeProperty("--chart-bg");
+    window.textDraws = 0;
+    el("theme").click();
+    bg = ctx.getImageData(0, 0, 1, 1).data;
+    check(window.textDraws > 0 && bg[0] === 23 && bg[1] === 30 && bg[2] === 40,
+      "theme change did not invalidate the scene");
+    window.textDraws = 0;
+    el("zoom-in").click();
+    check(window.textDraws > 0, "zoom did not invalidate the scene");
+    document.body.dataset.cacheTest = "ok";
+  } catch (error) {
+    document.body.dataset.cacheTest = "error:" + error.message;
+  }
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8">` + setup + `</head><body>` + output.String() + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cache.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--force-device-scale-factor=1.25", "--user-data-dir="+filepath.Join(dir, "profile"),
+		"--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	result, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(result, []byte(`data-cache-test="ok"`)) {
+		start := bytes.Index(result, []byte("data-cache-test="))
+		if start >= 0 {
+			end := bytes.IndexByte(result[start:], '>')
+			if end > 0 {
+				t.Fatalf("browser cache test failed: %s", result[start:start+end])
+			}
+		}
+		t.Fatal("browser cache test did not complete")
+	}
+}
+
+func TestRenderHTMLBoxSelection(t *testing.T) {
+	browser := os.Getenv("CHAN_CHROMIUM")
+	if browser == "" {
+		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
+	}
+	candles := make([]Candle, 100)
+	for i := range candles {
+		price := float64(i)
+		candles[i] = Candle{
+			Date: time.Date(2024, 1, 1+i, 0, 0, 0, 0, time.UTC),
+			Open: price + 30, High: price + 100, Low: price, Close: price + 70,
+		}
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, candles, "测试标题"); err != nil {
+		t.Fatal(err)
+	}
+	strokeCandles := htmlTestCandles()
+	strokeResult, err := Analyze(strokeCandles)
+	if err != nil || len(strokeResult.Strokes) == 0 {
+		t.Fatalf("stroke fixture has no strokes: %v", err)
+	}
+	var strokeOutput bytes.Buffer
+	if err := RenderHTML(&strokeOutput, strokeCandles, "笔"); err != nil {
+		t.Fatal(err)
+	}
+	undated := make([]Candle, 40)
+	for i := range undated {
+		undated[i] = Candle{Open: 10, High: 11, Low: 9, Close: 10}
+	}
+	mixed := append([]Candle(nil), candles[:40]...)
+	mixed[20].Date = time.Time{}
+	var weekdays []Candle
+	for day := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC); len(weekdays) < 65; day = day.AddDate(0, 0, 1) {
+		if day.Weekday() != time.Saturday && day.Weekday() != time.Sunday {
+			weekdays = append(weekdays, Candle{Date: day, Open: 10, High: 11, Low: 9, Close: 10})
+		}
+	}
+	var history []Candle
+	for day := time.Date(2020, 2, 29, 0, 0, 0, 0, time.UTC); !day.After(time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)); day = day.AddDate(0, 0, 1) {
+		history = append(history, Candle{Date: day, Open: 10, High: 11, Low: 9, Close: 10})
+	}
+	undatedLong := make([]Candle, 400)
+	for i := range undatedLong {
+		undatedLong[i] = Candle{Open: 10, High: 11, Low: 9, Close: 10}
+	}
+	var longWeekdays []Candle
+	for day := time.Date(2023, 1, 2, 0, 0, 0, 0, time.UTC); len(longWeekdays) < 398; day = day.AddDate(0, 0, 1) {
+		if day.Weekday() != time.Saturday && day.Weekday() != time.Sunday {
+			longWeekdays = append(longWeekdays, Candle{Date: day, Open: 10, High: 11, Low: 9, Close: 10})
+		}
+	}
+	var multiYearWeekdays []Candle
+	for day := time.Date(2020, 3, 2, 0, 0, 0, 0, time.UTC); !day.After(time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)); day = day.AddDate(0, 0, 1) {
+		if day.Weekday() != time.Saturday && day.Weekday() != time.Sunday {
+			multiYearWeekdays = append(multiYearWeekdays, Candle{Date: day, Open: 10, High: 11, Low: 9, Close: 10})
+		}
+	}
+	unordered := append([]Candle(nil), history...)
+	unordered[1].Date = unordered[0].Date.AddDate(0, 0, -1)
+	var extraOutput bytes.Buffer
+	for _, fixture := range [][]Candle{undated, mixed, weekdays, candles[:5], history, undatedLong, longWeekdays, multiYearWeekdays, unordered} {
+		if err := RenderHTML(&extraOutput, fixture, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const setup = `<script>
+window.requestAnimationFrame = function(callback) { callback(performance.now()); return 0; };
+window.axisTicks = [];
+window.axisColor = "";
+window.dateTicks = new WeakMap();
+window.strokeStyles = new WeakMap();
+const originalTransform = CanvasRenderingContext2D.prototype.setTransform;
+CanvasRenderingContext2D.prototype.setTransform = function(...args) {
+  window.axisTicks = [];
+  window.dateTicks.set(this.canvas, []);
+  window.strokeStyles.set(this.canvas, new Map());
+  return originalTransform.apply(this, args);
+};
+const originalStroke = CanvasRenderingContext2D.prototype.stroke;
+CanvasRenderingContext2D.prototype.stroke = function(...args) {
+  const styles = window.strokeStyles.get(this.canvas);
+  styles.set(this.strokeStyle, (styles.get(this.strokeStyle) || 0) + 1);
+  return originalStroke.apply(this, args);
+};
+const originalText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if (this.textAlign === "right" && this.textBaseline === "middle") {
+    window.axisTicks.push(Number(text));
+    window.axisColor = this.fillStyle;
+  }
+  if (this.textAlign === "left" && this.textBaseline === "top") window.dateTicks.get(this.canvas).push(text);
+  return originalText.call(this, text, x, y, ...args);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  try {
+    const check = (condition, message) => { if (!condition) throw new Error(message); };
+    const roots = document.querySelectorAll(".chanlun-chart");
+    check(roots.length === 12, "expected twelve charts");
+    check(roots[0].querySelector('[data-role="title"]').textContent === "测试标题", "title missing");
+    check(getComputedStyle(roots[0].querySelector(".panel")).borderTopWidth === "0px" &&
+      getComputedStyle(roots[0]).backgroundColor === "rgba(0, 0, 0, 0)", "chart has an outer frame");
+    const element = role => roots[0].querySelector('[data-role="' + role + '"]');
+    const other = role => roots[1].querySelector('[data-role="' + role + '"]');
+    const range = (root = roots[0]) => {
+      const dates = window.dateTicks.get(root.querySelector('[data-role="chart"]'));
+      check(dates && dates.length, "date axis missing");
+      const index = date => (Date.parse(date + "T00:00:00Z") - Date.UTC(2024, 0, 1)) / 86400000 + 1;
+      return index(dates[0]) + "–" + index(dates[dates.length - 1]) + " / 100";
+    };
+    check(getComputedStyle(document.getElementById("outside")).cursor === "default", "host button style changed");
+    check(getComputedStyle(document.body).backgroundColor === "rgb(1, 2, 3)", "host body style changed");
+    check(range(roots[1]).includes("1–100 / 100"), "second chart did not render");
+    other("zoom-in").click();
+    check(range(roots[1]).includes("16–85 / 100") &&
+      range().includes("1–100 / 100"), "chart instances are not independent");
+    other("reset").click();
+    const strokeRoot = roots[2];
+    const strokeElement = role => strokeRoot.querySelector('[data-role="' + role + '"]');
+    const strokeSwitch = strokeElement("strokes"), strokeCanvas = strokeElement("chart");
+    const strokeData = JSON.parse(strokeRoot.querySelector("script").textContent.match(/const data = (.*?);/)[1]);
+    const countStrokeColor = color => window.strokeStyles.get(strokeCanvas).get(color) || 0;
+    check(strokeData.strokes.length > 0 && strokeSwitch.checked && !strokeElement("stroke-legend").hidden &&
+      countStrokeColor("#617d93") === strokeData.strokes.length, "strokes should be shown initially");
+    strokeSwitch.closest("label").click();
+    check(!strokeSwitch.checked && strokeElement("stroke-legend").hidden &&
+      countStrokeColor("#617d93") === 0 && element("strokes").checked && other("strokes").checked,
+      "stroke hiding or isolation failed");
+    strokeSwitch.closest("label").click();
+    check(strokeSwitch.checked && !strokeElement("stroke-legend").hidden &&
+      getComputedStyle(strokeElement("stroke-legend")).display !== "none" &&
+      countStrokeColor("#617d93") === strokeData.strokes.length, "stroke rendering failed");
+    strokeElement("zoom-in").click();
+    check(countStrokeColor("#617d93") > 0, "strokes missing after zoom");
+    strokeElement("theme").click();
+    check(countStrokeColor("#b6c7d6") > 0, "strokes missing in dark mode");
+    strokeSwitch.closest("label").click();
+    check(!strokeSwitch.checked && strokeElement("stroke-legend").hidden &&
+      countStrokeColor("#b6c7d6") === 0, "strokes remain visible after toggle");
+    other("reset").click();
+    const canvas = element("chart"), rect = () => canvas.getBoundingClientRect();
+    const left = 90, right = canvas.clientWidth - 18, top = 16, bottom = canvas.clientHeight - 38;
+    const x = t => left + t * (right - left), y = t => top + t * (bottom - top);
+    const pointer = (kind, px, py, shiftKey = false) => {
+      const event = new PointerEvent(kind, {pointerId: 1, button: 0, clientX: rect().left + px,
+        clientY: rect().top + py, shiftKey, bubbles: true});
+      canvas.dispatchEvent(event);
+      return event;
+    };
+    const horizontalWheel = (deltaX, options = {}) => {
+      const event = new WheelEvent("wheel", {clientX: rect().left + x(0.5), clientY: rect().top + y(0.5),
+        deltaX, cancelable: true, ...options});
+      canvas.dispatchEvent(event);
+      check(event.defaultPrevented, "horizontal wheel did not prevent page scrolling");
+    };
+    const verticalWheel = (deltaY, options = {}) => {
+      const event = new WheelEvent("wheel", {clientX: rect().left + x(0.5), clientY: rect().top + y(0.5),
+        deltaY, cancelable: true, ...options});
+      canvas.dispatchEvent(event);
+      check(event.defaultPrevented, "vertical wheel did not prevent page scrolling");
+    };
+    const visibleCount = () => {
+      const match = range().match(/(\d+)–(\d+) \/ 100/);
+      check(match, "unexpected range: " + range());
+      return Number(match[2]) - Number(match[1]) + 1;
+    };
+    const axes = (high, low) => check(window.axisTicks.length === 5 &&
+      Math.abs(window.axisTicks[0] - high) < 0.0001 && Math.abs(window.axisTicks[4] - low) < 0.0001,
+      "unexpected price axis: " + window.axisTicks.join(","));
+    const autoAxes = () => {
+      const match = range().match(/(\d+)–(\d+) \/ 100/);
+      check(match, "unexpected range: " + range());
+      axes(100 + Number(match[2]) - 1, Number(match[1]) - 1);
+    };
+    canvas.setPointerCapture = () => {};
+    check(range().includes("1–100 / 100"), "initial range");
+    axes(199, 0);
+    check(element("date-start").value === "2024-01-01" && element("date-end").value === "2024-04-09",
+      "date range initial values incorrect");
+    const toolbar = roots[0].querySelector(".toolbar");
+    const heading = roots[0].querySelector(".heading");
+    const titleBounds = element("title").getBoundingClientRect();
+    const dateBounds = element("date-toggle").getBoundingClientRect();
+    const presetButton = (root, value) => root.querySelector('[data-preset="' + value + '"]');
+    check(heading.contains(element("date-start")) &&
+      heading.contains(element("date-end")) &&
+      heading.contains(presetButton(roots[0], "1")) &&
+      toolbar.firstElementChild === element("zoom-in") &&
+      element("date-start").getAttribute("aria-label") === "开始日期" &&
+      element("date-end").getAttribute("aria-label") === "结束日期" &&
+      Math.abs(dateBounds.top - titleBounds.top) < 1 &&
+      Math.abs(dateBounds.bottom - titleBounds.bottom) < 1 &&
+      element("date-summary").textContent === "2024-01-01 – 2024-04-09" &&
+      element("date-panel").hidden && element("date-toggle").getAttribute("aria-expanded") === "false",
+      "date range control is not aligned or initialized");
+    element("date-toggle").click();
+    check(!element("date-panel").hidden && element("date-toggle").getAttribute("aria-expanded") === "true" &&
+      element("date-panel").contains(presetButton(roots[0], "1")) && element("date-panel").contains(element("date-start")) &&
+      element("date-panel").contains(element("date-end")), "date range panel did not open");
+    check(Array.from(element("date-panel").querySelectorAll("[data-preset]"), button => button.textContent).join("|") ===
+      "最近1个月|最近2个月|最近3个月|最近6个月|最近200天|最近1年|最近2年|最近3年|最近5年|最近10年|全部",
+      "date preset labels are inconsistent");
+    element("date-start").focus();
+    document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+    check(element("date-panel").hidden && document.activeElement === element("date-toggle") &&
+      element("date-toggle").getAttribute("aria-expanded") === "false", "Escape did not close the panel");
+    element("date-toggle").click();
+    document.getElementById("outside").dispatchEvent(new PointerEvent("pointerdown", {bubbles: true}));
+    check(element("date-panel").hidden, "outside click did not close the panel");
+    element("date-toggle").click();
+    const applyDates = (start, end) => {
+      element("date-start").value = start;
+      element("date-end").value = end;
+      element("date-start").dispatchEvent(new Event("change", {bubbles: true}));
+    };
+    element("date-start").value = "2024-01-11";
+    element("date-start").dispatchEvent(new Event("change", {bubbles: true}));
+    check(range().includes("11–100 / 100"), "changing start date did not refresh: " + range());
+    element("date-end").value = "2024-03-10";
+    element("date-end").dispatchEvent(new Event("change", {bubbles: true}));
+    check(range().includes("11–70 / 100") && range(roots[1]).includes("1–100 / 100"),
+      "date selection or chart isolation failed: " + range());
+    check(element("date-summary").textContent === "2024-01-11 – 2024-03-10",
+      "date range summary did not update");
+    axes(169, 10);
+    applyDates("2024-03-10", "2024-01-11");
+    check(element("date-error").textContent && range().includes("11–70 / 100"), "reversed dates accepted");
+    applyDates("", "2024-03-10");
+    check(element("date-error").textContent && range().includes("11–70 / 100"), "empty dates accepted");
+    applyDates("2025-01-01", "2025-02-01");
+    check(element("date-error").textContent && range().includes("11–70 / 100"), "empty data range accepted");
+    applyDates("2024-02-20", "2024-02-25");
+    check(!element("date-error").textContent && visibleCount() >= 30 &&
+      element("date-start").value <= "2024-02-20" && element("date-end").value >= "2024-02-25",
+      "short date range did not expand: " + range());
+    element("reset").click();
+    check(element("date-start").value === "2024-01-01" && element("date-end").value === "2024-04-09",
+      "reset did not update date inputs");
+    check(element("tooltip").hidden && other("tooltip").hidden &&
+      element("detail").textContent.includes("将鼠标移到图表上"), "initial hover state");
+    const ctx = canvas.getContext("2d");
+    const pixel = () => Array.from(ctx.getImageData(Math.round(x(0.5)), Math.round(y(0.5)), 1, 1).data).join(",");
+    const before = pixel();
+    pointer("pointerdown", x(0.25), y(0.25));
+    pointer("pointermove", x(0.75), y(0.75));
+    check(pixel() !== before, "selection rectangle not visible");
+    pointer("pointerup", x(0.75), y(0.75));
+    check(range().includes("26–75 / 100"), "selection range: " + range());
+    axes(174, 25);
+    pointer("pointermove", x(0.5), y(0.5));
+    const themeSwitch = element("theme");
+    const themeLabel = themeSwitch.closest("label");
+    const track = themeLabel.querySelector(".track");
+    const headingRight = root => root.querySelector(".heading").getBoundingClientRect().right;
+    for (const [role, label] of [["zoom-in", "放大"], ["zoom-out", "缩小"], ["reset", "重置"]]) {
+      const button = element(role);
+      check(button.getAttribute("aria-label") === label && button.title === label &&
+        button.textContent.trim() === "" && button.querySelector("svg"), role + " icon or label missing");
+    }
+    check(Math.abs(element("date-toggle").getBoundingClientRect().right - headingRight(roots[0])) < 1,
+      "date range is not right-aligned");
+    const background = () => Array.from(ctx.getImageData(0, 0, 1, 1).data).join(",");
+    check(themeSwitch.getAttribute("role") === "switch" && !themeSwitch.checked &&
+      themeSwitch.getAttribute("aria-label") === "黑夜模式" && themeLabel.title === "黑夜模式" &&
+      themeLabel.textContent.trim() === "" && themeLabel.querySelector("svg") &&
+      getComputedStyle(track, "::after").left === "3px" && background() === "255,255,255,255",
+      "initial theme is not light");
+    themeSwitch.focus();
+    check(document.activeElement === themeSwitch, "theme switch is not keyboard focusable");
+    themeLabel.click();
+    check(themeSwitch.checked && roots[0].classList.contains("is-dark") &&
+      !roots[1].classList.contains("is-dark") &&
+      getComputedStyle(track, "::after").left === "19px", "dark theme toggle or isolation failed");
+    check(background() === "23,30,40,255" && window.axisColor === "#e6edf3" &&
+      getComputedStyle(roots[0].querySelector(".panel")).backgroundColor === "rgb(23, 30, 40)" &&
+      getComputedStyle(themeLabel).color === "rgb(176, 190, 205)" &&
+      getComputedStyle(element("tooltip")).backgroundColor === "rgba(39, 49, 62, 0.98)" &&
+      getComputedStyle(roots[0].querySelector(".legend span"), "::before").backgroundColor === "rgb(255, 113, 113)",
+      "dark theme colors not applied");
+    check(!element("tooltip").hidden && range().includes("26–75 / 100"), "theme toggle changed chart state");
+    axes(174, 25);
+    element("zoom-out").click();
+    check(range().includes("16–85 / 100"), "zoom out range: " + range());
+    autoAxes();
+    themeLabel.click();
+    check(!themeSwitch.checked && background() === "255,255,255,255" &&
+      window.axisColor === "#2d323a" && range().includes("16–85 / 100"), "light theme restore failed");
+    horizontalWheel(1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
+    check(range().includes("31–100 / 100"), "right wheel did not pan to end: " + range());
+    autoAxes();
+    horizontalWheel(1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
+    check(range().includes("31–100 / 100"), "right boundary changed range");
+    const smallDelta = (right - left) * 0.4 / 69;
+    horizontalWheel(smallDelta);
+    horizontalWheel(smallDelta);
+    horizontalWheel(-smallDelta);
+    horizontalWheel(-smallDelta);
+    horizontalWheel(-smallDelta);
+    check(range().includes("30–99 / 100"), "wheel accumulated past boundary: " + range());
+    horizontalWheel(-1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
+    check(range().includes("1–70 / 100"), "left wheel did not pan to start: " + range());
+    autoAxes();
+    horizontalWheel(0, {deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE, shiftKey: true});
+    check(range().includes("31–100 / 100"), "Shift wheel did not pan: " + range());
+    element("reset").click();
+    element("zoom-in").click();
+    horizontalWheel(smallDelta);
+    horizontalWheel(smallDelta);
+    check(range().includes("16–85 / 100"), "fractional wheel moved too early");
+    horizontalWheel(smallDelta);
+    check(range().includes("17–86 / 100"), "fractional wheel movements were lost: " + range());
+    horizontalWheel(-1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
+    check(range().includes("1–70 / 100"), "left boundary failed");
+    horizontalWheel(3, {deltaMode: WheelEvent.DOM_DELTA_LINE});
+    const lineShift = Math.trunc(48 * 69 / (right - left));
+    check(range().includes((1 + lineShift) + "–" + (70 + lineShift) + " / 100"), "line wheel units ignored");
+    element("reset").click();
+    verticalWheel(-100);
+    check(visibleCount() === 95, "100px wheel zoom should show 95 candles: " + range());
+    verticalWheel(100);
+    check(visibleCount() === 100, "reverse wheel zoom did not restore full range: " + range());
+    element("reset").click();
+    for (let i = 0; i < 100; i++) verticalWheel(-1);
+    check(visibleCount() === 95, "small wheel deltas did not accumulate smoothly: " + range());
+    element("reset").click();
+    verticalWheel(-6.25, {deltaMode: WheelEvent.DOM_DELTA_LINE});
+    check(visibleCount() === 95, "line wheel zoom units ignored: " + range());
+    element("reset").click();
+    element("zoom-in").click();
+    autoAxes();
+    element("reset").click();
+    pointer("pointerdown", x(0.25), y(0.25));
+    pointer("pointermove", x(0.75), y(0.75));
+    pointer("pointerup", x(0.75), y(0.75));
+    const panStart = pointer("pointerdown", x(0.5), y(0.5), true);
+    const panEnd = pointer("pointermove", x(0.6), y(0.6), true);
+    pointer("pointerup", x(0.6), y(0.6), true);
+    check(range().includes("21–70 / 100"), "pan range: " + range());
+    const shift = 149 * (panEnd.clientY - panStart.clientY) / (bottom - top);
+    axes(174 + shift, 25 + shift);
+    const panDelta = (right - left) * 5.25 / 49;
+    horizontalWheel(panDelta);
+    check(range().includes("26–75 / 100"), "horizontal wheel did not pan selected range");
+    axes(174 + shift, 25 + shift);
+    horizontalWheel(-panDelta);
+    check(range().includes("21–70 / 100"), "horizontal wheel did not pan back");
+    axes(174 + shift, 25 + shift);
+    const wheel = new WheelEvent("wheel", {clientX: rect().left + x(0.5), clientY: rect().top + y(0.25),
+      deltaY: 100, cancelable: true});
+    const anchor = (wheel.clientY - rect().top - top) / (bottom - top);
+    canvas.dispatchEvent(wheel);
+    axes(174 + shift + 149 * 0.05 * anchor, 25 + shift - 149 * 0.05 * (1 - anchor));
+    pointer("pointerdown", x(0.2), y(0.2));
+    pointer("pointermove", x(0.8), y(0.8));
+    pointer("pointerup", x(0.8), y(0.8));
+    autoAxes();
+    for (let i = 0; i < 10; i++) element("zoom-out").click();
+    check(range().includes("1–100 / 100"), "repeated zoom out range");
+    axes(199, 0);
+    element("reset").click();
+    check(range().includes("1–100 / 100"), "reset range");
+    axes(199, 0);
+    pointer("pointerdown", x(0.75), y(0.9));
+    pointer("pointermove", x(0.25), y(0.7));
+    pointer("pointerup", x(0.25), y(0.7));
+    check(range().includes("26–75 / 100"), "reverse selection: " + range());
+    axes(174, 25);
+    pointer("pointerdown", x(0.5), y(0.5));
+    pointer("pointerup", x(0.5) + 2, y(0.5) + 2);
+    check(range().includes("26–75 / 100"), "small drag changed range");
+    axes(174, 25);
+    element("reset").click();
+    const singleX = left + (70 - 0.4) * (right - left) / 99;
+    pointer("pointerdown", singleX, y(0.25));
+    pointer("pointermove", singleX + 5.1, y(0.75));
+    pointer("pointerup", singleX + 5.1, y(0.75));
+    check(range().includes("57–86 / 100"), "selection should expand to one calendar month: " + range());
+    axes(185, 56);
+    for (let i = 0; i < 10; i++) element("zoom-in").click();
+    const minCount = visibleCount();
+    for (let i = 0; i < 100; i++) verticalWheel(-100);
+    check(visibleCount() === minCount, "wheel zoom passed calendar minimum: " + range());
+    verticalWheel(100);
+    check(visibleCount() > minCount, "wheel zoom stuck at minimum: " + range());
+    element("zoom-out").click();
+    check(visibleCount() > minCount, "zoom out from minimum failed");
+    autoAxes();
+    element("reset").click();
+    pointer("pointerdown", x(0), y(0.5));
+    pointer("pointerup", x(0) + 6, y(0.5));
+    check(range().includes("1–32 / 100"), "minimum near start: " + range());
+    element("reset").click();
+    pointer("pointerdown", x(1) - 6, y(0.5));
+    pointer("pointerup", x(1), y(0.5));
+    check(range().includes("69–100 / 100"), "minimum near end: " + range());
+    element("reset").click();
+    pointer("pointerdown", x(0.25), y(0.25));
+    pointer("pointermove", x(0.75), y(0.75));
+    pointer("pointercancel", x(0.75), y(0.75));
+    check(range().includes("1–100 / 100"), "cancel changed range");
+    axes(199, 0);
+    pointer("pointerdown", x(0.25), y(0.25));
+    pointer("pointermove", right + 100, bottom + 100);
+    pointer("pointerup", right + 100, bottom + 100);
+    check(range().includes("26–100 / 100"), "clipped selection: " + range());
+    axes(199, 25);
+    element("reset").click();
+    pointer("pointermove", x(0.5), y(0.5));
+    const detail = element("tooltip");
+    check(!detail.hidden && detail.textContent.includes("2024-02-20") &&
+      !detail.textContent.includes("序号") && detail.textContent.includes("开 80") &&
+      detail.textContent.includes("高 150") && detail.textContent.includes("低 50") &&
+      detail.textContent.includes("收 120"), "hover data incorrect: " + detail.textContent);
+    check(element("detail").textContent === "2024-02-20 开 80 高 150 低 50 收 120" &&
+      other("detail").textContent.includes("将鼠标移到图表上"), "bottom detail incorrect or shared");
+    check(other("tooltip").hidden && getComputedStyle(detail).pointerEvents === "none", "tooltip isolation failed");
+    pointer("pointermove", x(1), y(1));
+    const chartBounds = canvas.parentElement.getBoundingClientRect(), tipBounds = detail.getBoundingClientRect();
+    check(!detail.hidden && tipBounds.right <= chartBounds.right && tipBounds.bottom <= chartBounds.bottom &&
+      tipBounds.left >= chartBounds.left && tipBounds.top >= chartBounds.top, "tooltip clipped at chart edge");
+    pointer("pointerleave", x(1), y(1));
+    check(detail.hidden && element("detail").textContent.includes("将鼠标移到图表上"),
+      "hover state remains after leaving");
+    pointer("pointermove", x(0.5), y(0.5));
+    pointer("pointerdown", x(0.25), y(0.5));
+    check(detail.hidden && element("detail").textContent.includes("将鼠标移到图表上"),
+      "hover state remains while selecting");
+    pointer("pointerup", x(0.75), y(0.5));
+    check(range().includes("26–75 / 100"), "horizontal selection: " + range());
+    axes(174, 25);
+    element("reset").click();
+    pointer("pointerdown", x(0.5), y(0.5), true);
+    pointer("pointermove", x(0.5), y(0.6), true);
+    pointer("pointerup", x(0.5), y(0.6), true);
+    for (let i = 0; i < 55; i++) element("zoom-in").click();
+    check(new Set(window.axisTicks).size === 5, "narrow price labels lost precision: " + window.axisTicks);
+    pointer("pointermove", x(0.5), y(0.5));
+    check(!detail.hidden, "tooltip missing after zoom");
+    element("reset").click();
+    check(detail.hidden && element("detail").textContent.includes("将鼠标移到图表上"),
+      "hover state remains after reset");
+    const otherCanvas = other("chart"), otherChart = otherCanvas.parentElement;
+    roots[1].style.width = "220px";
+    window.dispatchEvent(new Event("resize"));
+    check(Math.abs(other("date-toggle").getBoundingClientRect().right - headingRight(roots[1])) < 1,
+      "date range is not right-aligned in a narrow chart");
+    const narrowToolbar = roots[1].querySelector(".heading").getBoundingClientRect();
+    const narrowToggle = other("date-toggle").getBoundingClientRect();
+    check(narrowToggle.left >= narrowToolbar.left && narrowToggle.right <= narrowToolbar.right,
+      "date range control overflows the narrow toolbar");
+    other("date-toggle").click();
+    const narrowPanel = other("date-panel").getBoundingClientRect();
+    check(narrowPanel.left >= narrowToolbar.left && narrowPanel.right <= narrowToolbar.right,
+      "date range panel overflows the narrow chart");
+    for (const input of [presetButton(roots[1], "1"), other("date-start"), other("date-end")]) {
+      const bounds = input.getBoundingClientRect();
+      check(bounds.left >= narrowPanel.left && bounds.right <= narrowPanel.right,
+        "date control overflows the narrow panel");
+    }
+    other("date-toggle").click();
+    otherChart.scrollLeft = 100;
+    const otherRect = otherCanvas.getBoundingClientRect(), otherBounds = otherChart.getBoundingClientRect();
+    otherCanvas.dispatchEvent(new PointerEvent("pointermove", {pointerId: 1, clientX: otherBounds.right - 20,
+      clientY: otherRect.top + 100, bubbles: true}));
+    const otherDetail = other("tooltip"), otherTip = otherDetail.getBoundingClientRect();
+    check(!otherDetail.hidden && otherTip.left >= otherBounds.left && otherTip.right <= otherBounds.right,
+      "tooltip clipped in horizontally scrolled chart");
+    const labels = root => window.dateTicks.get(root.querySelector('[data-role="chart"]'));
+    for (const root of [roots[3], roots[4]]) {
+      check(root.querySelector('[data-role="date-start"]').disabled &&
+        root.querySelector('[data-role="date-end"]').disabled &&
+        Array.from(root.querySelectorAll("[data-preset]")).every(button => button.disabled) &&
+        root.querySelector('[data-role="date-toggle"]').disabled &&
+        root.querySelector('[data-role="date-unavailable"]').textContent, "missing dates not reported");
+      for (let i = 0; i < 20; i++) root.querySelector('[data-role="zoom-in"]').click();
+      const ticks = labels(root);
+      if (root === roots[3]) {
+        check(Number(ticks[ticks.length - 1].slice(1)) - Number(ticks[0].slice(1)) + 1 === 20,
+          "undated data did not retain 20 candles: " + ticks);
+      } else {
+        const index = date => (Date.parse(date + "T00:00:00Z") - Date.UTC(2024, 0, 1)) / 86400000;
+        check(index(ticks[ticks.length - 1]) - index(ticks[0]) + 1 === 20,
+          "partially dated data did not retain 20 candles: " + ticks);
+      }
+    }
+    const trading = roots[5], tradingCanvas = trading.querySelector('[data-role="chart"]');
+    trading.querySelector('[data-role="date-toggle"]').click();
+    presetButton(trading, "1").click();
+    check(labels(trading)[0] === "2024-02-29" && labels(trading).at(-1) === "2024-03-29",
+      "one-month preset did not follow trading dates: " + labels(trading));
+    trading.querySelector('[data-role="date-toggle"]').click();
+    trading.querySelector('[data-role="date-start"]').value = "2024-02-03";
+    trading.querySelector('[data-role="date-end"]').value = "2024-03-10";
+    trading.querySelector('[data-role="date-end"]').dispatchEvent(new Event("change", {bubbles: true}));
+    check(labels(trading)[0] === "2024-02-05" && labels(trading).at(-1) === "2024-03-08",
+      "date range did not skip non-trading days: " + labels(trading));
+    trading.querySelector('[data-role="date-start"]').value = "2024-02-03";
+    trading.querySelector('[data-role="date-end"]').value = "2024-02-04";
+    trading.querySelector('[data-role="date-end"]').dispatchEvent(new Event("change", {bubbles: true}));
+    check(trading.querySelector('[data-role="date-error"]').textContent &&
+      labels(trading)[0] === "2024-02-05" && labels(trading).at(-1) === "2024-03-08",
+      "range containing no trading days changed the chart");
+    trading.querySelector('[data-role="reset"]').click();
+    const tradingRect = tradingCanvas.getBoundingClientRect();
+    tradingCanvas.setPointerCapture = () => {};
+    for (const kind of ["pointerdown", "pointermove", "pointerup"]) {
+      const px = kind === "pointerdown" ? tradingCanvas.clientWidth - 26 : tradingCanvas.clientWidth - 18;
+      tradingCanvas.dispatchEvent(new PointerEvent(kind, {pointerId: 2, button: 0,
+        clientX: tradingRect.left + px, clientY: tradingRect.top + 100, bubbles: true}));
+    }
+    const tradingTicks = labels(trading);
+    check(tradingTicks[0] === "2024-02-29" && tradingTicks[tradingTicks.length - 1] === "2024-03-29",
+      "trading-day range did not cover a calendar month: " + tradingTicks);
+    const short = roots[6];
+    check(!short.querySelector('[data-role="title"]') &&
+      Math.abs(short.querySelector('[data-role="date-toggle"]').getBoundingClientRect().right - headingRight(short)) < 1,
+      "date range should remain right-aligned without a title");
+    for (let i = 0; i < 10; i++) short.querySelector('[data-role="zoom-in"]').click();
+    check(labels(short)[0] === "2024-01-01" && labels(short).at(-1) === "2024-01-05",
+      "short dataset should remain fully visible: " + labels(short));
+    const history = roots[7];
+    const h = role => history.querySelector('[data-role="' + role + '"]');
+    check(h("date-start").value === "2021-02-28" && h("date-end").value === "2024-02-29",
+      "initial view should contain the latest three calendar years");
+    check(labels(roots[8])[0] === "#0" && labels(roots[8]).at(-1) === "#399",
+      "undated initial view should contain all candles: " + labels(roots[8]));
+    check(roots[9].querySelector('[data-role="date-start"]').value === "2023-01-02" &&
+      roots[9].querySelector('[data-role="date-end"]').value === "2024-07-10",
+      "initial view should contain all data shorter than three years");
+    check(roots[10].querySelector('[data-role="date-start"]').value === "2021-03-01" &&
+      roots[10].querySelector('[data-role="date-end"]').value === "2024-02-29",
+      "initial three-year range did not skip non-trading days");
+    check(roots[11].querySelector('[data-role="date-toggle"]').disabled &&
+      labels(roots[11])[0] === "2020-02-29" && labels(roots[11]).at(-1) === "2024-02-29",
+      "unordered dates should show all candles");
+    const longTrading = roots[9];
+    longTrading.querySelector('[data-role="date-toggle"]').click();
+    presetButton(longTrading, "3").click();
+    longTrading.querySelector('[data-role="date-toggle"]').click();
+    presetButton(longTrading, "200d").click();
+    check(longTrading.querySelector('[data-role="date-start"]').value === "2023-12-25" &&
+      longTrading.querySelector('[data-role="date-end"]').value === "2024-07-10",
+      "200-day preset did not skip non-trading days");
+    short.querySelector('[data-role="date-toggle"]').click();
+    presetButton(short, "200d").click();
+    check(labels(short)[0] === "2024-01-01" && labels(short).at(-1) === "2024-01-05",
+      "200-day preset should show all of a short dataset");
+    const preset = (value, start) => {
+      h("date-toggle").click();
+      presetButton(history, value).click();
+      check(h("date-start").value === start && h("date-end").value === "2024-02-29" &&
+        presetButton(history, value).getAttribute("aria-pressed") === "true" && h("date-panel").hidden &&
+        h("date-summary").textContent === start + " – 2024-02-29",
+        "wrong preset " + value + ": " + h("date-start").value);
+    };
+    preset("1", "2024-01-29");
+    preset("2", "2023-12-29");
+    preset("3", "2023-11-29");
+    preset("6", "2023-08-29");
+    preset("200d", "2023-08-14");
+    preset("12", "2023-02-28");
+    preset("24", "2022-02-28");
+    preset("36", "2021-02-28");
+    preset("60", "2020-02-29");
+    preset("120", "2020-02-29");
+    preset("all", "2020-02-29");
+    preset("3", "2023-11-29");
+    h("zoom-in").click();
+    check(presetButton(history, "3").getAttribute("aria-pressed") === "false", "manual zoom did not clear preset");
+    preset("12", "2023-02-28");
+    h("date-toggle").click();
+    h("date-start").value = "2023-01-01";
+    h("date-start").dispatchEvent(new Event("change", {bubbles: true}));
+    check(presetButton(history, "12").getAttribute("aria-pressed") === "false", "manual date did not clear preset");
+    check(presetButton(roots[1], "12").getAttribute("aria-pressed") === "false", "preset changed another chart");
+    document.body.dataset.selectionTest = "ok";
+  } catch (error) {
+    document.body.dataset.selectionTest = "error:" + error.message;
+  }
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8"><style>body{background:rgb(1,2,3)} button{cursor:default}</style></head><body>` +
+		`<button id="outside">outside</button>` + setup + output.String() + output.String() + strokeOutput.String() + extraOutput.String() + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "chart.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	result, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(result, []byte(`data-selection-test="ok"`)) {
+		start := bytes.Index(result, []byte("data-selection-test="))
+		if start >= 0 {
+			end := bytes.IndexByte(result[start:], '>')
+			if end > 0 {
+				t.Fatalf("browser interaction failed: %s", result[start:start+end])
+			}
+		}
+		t.Fatal("browser interaction test did not complete")
+	}
+}
+
+func TestChineseFontCoversHTML(t *testing.T) {
+	parsed, err := opentype.Parse(chineseFont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buffer sfnt.Buffer
+	for _, r := range chartHTML + "上证指数深证成指" {
+		if !unicode.Is(unicode.Han, r) && !(r >= 0x3000 && r <= 0x303f) && !(r >= 0xff00 && r <= 0xffef) {
+			continue
+		}
+		glyph, err := parsed.GlyphIndex(&buffer, r)
+		if err != nil || glyph == 0 {
+			t.Errorf("missing glyph %q: %v", r, err)
+		}
+	}
+}

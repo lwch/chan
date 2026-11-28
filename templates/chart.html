@@ -1,0 +1,676 @@
+<div class="chanlun-chart" lang="zh-CN">
+<style>
+{{.FontCSS}}
+.chanlun-chart {
+  --chart-bg: #fff; --chart-text: #2d323a; --chart-muted: #65707c; --chart-grid: #e9edf3;
+  --chart-surface: #f4f7fb; --chart-divider: #e8edf4;
+  --chart-button: #f4f7fb; --chart-button-hover: #e9eff8; --chart-border: #c9cfd8;
+  --chart-up: #cd2b2b; --chart-down: #008b58; --chart-flat: #64696e;
+  --chart-stroke: #617d93; --chart-segment: #235bd2; --chart-center: #ca8b00; --chart-stroke-center: #0087a5;
+  --chart-pending: #8c32b4; --chart-crosshair: #777;
+  --chart-center-fill: rgba(255,189,30,0.15); --chart-stroke-center-fill: rgba(55,170,205,0.14);
+  --chart-selection: rgba(35,91,210,0.15); --chart-tooltip: rgba(255,255,255,0.96);
+  color: var(--chart-text); font: 14px/1.5 ChartChinese, sans-serif;
+}
+.chanlun-chart.is-dark {
+  --chart-bg: #171e28; --chart-text: #e6edf3; --chart-muted: #b0becd; --chart-grid: #384554;
+  --chart-surface: #222c39; --chart-divider: #354151;
+  --chart-button: #303946; --chart-button-hover: #465466; --chart-border: #708093;
+  --chart-up: #ff7171; --chart-down: #3ccc8e; --chart-flat: #aeb8c4;
+  --chart-stroke: #b6c7d6; --chart-segment: #78a7ff; --chart-center: #f5bb48; --chart-stroke-center: #5dd2e9;
+  --chart-pending: #d99af5; --chart-crosshair: #aeb8c4;
+  --chart-center-fill: rgba(245,187,72,0.19); --chart-stroke-center-fill: rgba(93,210,233,0.17);
+  --chart-selection: rgba(120,167,255,0.2); --chart-tooltip: rgba(39,49,62,0.98);
+}
+.chanlun-chart .chart-container { max-width: 1800px; margin: 16px auto; padding: 0 8px; }
+.chanlun-chart .panel { background: var(--chart-bg); padding: clamp(12px, 2vw, 24px); }
+.chanlun-chart .heading { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-bottom: 18px; }
+.chanlun-chart [data-role="title"] { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: clamp(20px, 2vw, 24px); line-height: 36px; letter-spacing: 0.02em; }
+.chanlun-chart .toolbar, .chanlun-chart .legend { display: flex; flex-wrap: wrap; align-items: center; }
+.chanlun-chart .toolbar { gap: 6px; margin-bottom: 16px; }
+.chanlun-chart button { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 36px; cursor: pointer; font: inherit; color: inherit; background: var(--chart-button); border: 0; border-radius: 8px; padding: 0; }
+.chanlun-chart button:hover { background: var(--chart-button-hover); }
+.chanlun-chart button:focus-visible { outline: 2px solid var(--chart-segment); outline-offset: 2px; }
+.chanlun-chart .icon { display: block; width: 18px; height: 18px; }
+.chanlun-chart .chart-switch { display: inline-flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; color: var(--chart-muted); cursor: pointer; }
+.chanlun-chart .theme-switch { margin-left: auto; }
+.chanlun-chart .chart-switch:hover { background: var(--chart-button-hover); }
+.chanlun-chart .chart-switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.chanlun-chart .chart-switch .track { position: relative; display: inline-block; width: 36px; height: 20px; border-radius: 10px; background: var(--chart-border); }
+.chanlun-chart .chart-switch .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; }
+.chanlun-chart .chart-switch input:checked + .track { background: var(--chart-segment); }
+.chanlun-chart .chart-switch input:checked + .track::after { left: 19px; }
+.chanlun-chart .chart-switch input:focus-visible + .track { outline: 2px solid var(--chart-segment); outline-offset: 2px; }
+.chanlun-chart .date-range { margin-left: auto; min-width: 0; max-width: 100%; }
+.chanlun-chart .date-range button { width: auto; max-width: 100%; gap: 8px; padding: 0 10px; white-space: nowrap; font-size: 12px; }
+.chanlun-chart .date-range button span { overflow: hidden; text-overflow: ellipsis; }
+.chanlun-chart .date-range button:disabled { opacity: 0.55; cursor: not-allowed; }
+.chanlun-chart .date-range-panel { position: absolute; z-index: 3; right: 0; top: calc(100% + 6px); box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 8px; width: 320px; max-width: 100%; max-height: 70vh; overflow-y: auto; padding: 12px; border: 1px solid var(--chart-border); border-radius: 10px; background: var(--chart-bg); box-shadow: 0 8px 24px rgba(0,0,0,0.14); }
+.chanlun-chart .date-range-panel[hidden] { display: none; }
+.chanlun-chart .date-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.chanlun-chart .date-presets button { width: auto; height: 30px; padding: 0 8px; font-size: 12px; }
+.chanlun-chart .date-presets button[aria-pressed="true"] { color: #fff; background: var(--chart-segment); }
+.chanlun-chart .date-range input { box-sizing: border-box; height: 36px; min-width: 0; max-width: 100%; padding: 0 10px; border: 1px solid var(--chart-border); border-radius: 8px; color: var(--chart-text); background: var(--chart-bg); font: 12px ChartChinese, sans-serif; color-scheme: light; }
+.chanlun-chart .date-range input { flex: 1 1 120px; }
+.chanlun-chart.is-dark .date-range input { color-scheme: dark; }
+.chanlun-chart .date-range input:focus-visible { outline: 2px solid var(--chart-segment); outline-offset: 2px; }
+.chanlun-chart .date-range input:disabled { opacity: 0.55; cursor: not-allowed; }
+.chanlun-chart [data-role="date-error"], .chanlun-chart [data-role="date-unavailable"] { color: var(--chart-up); font-size: 12px; }
+.chanlun-chart [data-role="date-error"] { flex-basis: 100%; }
+.chanlun-chart [data-role="date-unavailable"] { margin: -8px 0 12px; }
+.chanlun-chart [data-role="date-error"]:empty, .chanlun-chart [data-role="date-unavailable"]:empty { display: none; }
+.chanlun-chart .legend { gap: 8px 18px; padding: 12px 0; border-top: 1px solid var(--chart-divider); color: var(--chart-muted); font-size: 12px; }
+.chanlun-chart .legend span { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.chanlun-chart .legend span[hidden] { display: none; }
+.chanlun-chart .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--color); }
+.chanlun-chart .legend .legend-line::before { width: 15px; height: 2px; border-radius: 0; }
+.chanlun-chart .legend .legend-center::before { border-radius: 2px; }
+.chanlun-chart .legend .legend-pending::before { width: 15px; height: 0; border-radius: 0; border-top: 2px dashed var(--color); background: transparent; }
+.chanlun-chart .chart { position: relative; overflow-x: auto; }
+.chanlun-chart canvas { display: block; width: 100%; min-width: 320px; height: min(65vh, 720px); min-height: 360px; touch-action: none; }
+.chanlun-chart [data-role="tooltip"] { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box; max-width: calc(100% - 16px); padding: 10px 14px; border: 1px solid var(--chart-border); border-radius: 10px; background: var(--chart-tooltip); box-shadow: 0 8px 24px rgba(0,0,0,0.14); white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.chanlun-chart [data-role="detail"] { min-height: 22px; margin: 12px 0 0; padding: 10px 14px; border-radius: 8px; background: var(--chart-surface); font-variant-numeric: tabular-nums; }
+.chanlun-chart .hint { color: var(--chart-muted); margin: 10px 0 0; font-size: 12px; }
+</style>
+<div class="chart-container">
+<div class="panel">
+  <div class="heading">
+    {{if .Title}}<h2 data-role="title">{{.Title}}</h2>{{end}}
+    <div class="date-range">
+      <button data-role="date-toggle" type="button" aria-label="日期范围" aria-expanded="false">
+        <span data-role="date-summary">日期范围</span>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+      </button>
+      <div class="date-range-panel" data-role="date-panel" role="group" aria-label="日期范围" hidden>
+        <div class="date-presets">
+          <button type="button" data-preset="1" aria-pressed="false">最近1个月</button>
+          <button type="button" data-preset="2" aria-pressed="false">最近2个月</button>
+          <button type="button" data-preset="3" aria-pressed="false">最近3个月</button>
+          <button type="button" data-preset="6" aria-pressed="false">最近6个月</button>
+          <button type="button" data-preset="200d" aria-pressed="false">最近200天</button>
+          <button type="button" data-preset="12" aria-pressed="false">最近1年</button>
+          <button type="button" data-preset="24" aria-pressed="false">最近2年</button>
+          <button type="button" data-preset="36" aria-pressed="false">最近3年</button>
+          <button type="button" data-preset="60" aria-pressed="false">最近5年</button>
+          <button type="button" data-preset="120" aria-pressed="false">最近10年</button>
+          <button type="button" data-preset="all" aria-pressed="false">全部</button>
+        </div>
+        <input data-role="date-start" type="date" aria-label="开始日期">
+        <input data-role="date-end" type="date" aria-label="结束日期">
+        <span data-role="date-error" role="status" aria-live="polite"></span>
+      </div>
+    </div>
+  </div>
+  <div class="toolbar">
+    <button data-role="zoom-in" type="button" aria-label="放大" title="放大">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="M15 15l6 6M10 7v6M7 10h6"></path></svg>
+    </button>
+    <button data-role="zoom-out" type="button" aria-label="缩小" title="缩小">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7"></circle><path d="M15 15l6 6M7 10h6"></path></svg>
+    </button>
+    <button data-role="reset" type="button" aria-label="重置" title="重置">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"></path></svg>
+    </button>
+    <label class="chart-switch" title="显示笔">
+      <input data-role="strokes" type="checkbox" role="switch" aria-label="显示笔" checked>
+      <span class="track" aria-hidden="true"></span>
+      <span>笔</span>
+    </label>
+    <label class="chart-switch theme-switch" title="黑夜模式">
+      <input data-role="theme" type="checkbox" role="switch" aria-label="黑夜模式">
+      <span class="track" aria-hidden="true"></span>
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13z"></path></svg>
+    </label>
+  </div>
+  <div data-role="date-unavailable" role="status" aria-live="polite"></div>
+  <div class="legend">
+    <span style="--color:var(--chart-up)">上涨</span>
+    <span style="--color:var(--chart-down)">下跌</span>
+    <span data-role="stroke-legend" class="legend-line" style="--color:var(--chart-stroke)">笔</span>
+    <span class="legend-line" style="--color:var(--chart-segment)">线段</span>
+    <span class="legend-center" style="--color:var(--chart-center)">线段中枢</span>
+    <span class="legend-center" style="--color:var(--chart-stroke-center)">笔中枢</span>
+    <span class="legend-pending" style="--color:var(--chart-pending)">未确认线段</span>
+  </div>
+  <div class="chart">
+    <canvas data-role="chart" aria-label="K 线、线段和中枢图"></canvas>
+    <div data-role="tooltip" aria-hidden="true" hidden></div>
+  </div>
+  <p data-role="detail" aria-live="polite">将鼠标移到图表上查看 K 线数据。</p>
+  <p class="hint">拖动框选放大，Shift+拖动平移；滚轮 ←→ 平移、↑↓ 缩放，重置恢复全部。</p>
+  <noscript>查看交互图表需要启用 JavaScript。</noscript>
+</div>
+</div>
+<script>
+"use strict";
+(() => {
+  const root = document.currentScript.parentElement;
+  const element = role => root.querySelector(`[data-role="${role}"]`);
+  const data = {{.Data}};
+  const candles = data.candles;
+  const canvas = element("chart");
+  const chart = canvas.parentElement;
+  const ctx = canvas.getContext("2d");
+  const scene = document.createElement("canvas");
+  const sceneContext = scene.getContext("2d");
+  const detail = element("detail");
+  const tooltip = element("tooltip");
+  const strokeSwitch = element("strokes");
+  const sceneColors = ["bg", "text", "grid", "center-fill", "center", "stroke-center-fill",
+    "stroke-center", "up", "down", "flat", "stroke", "segment", "pending"];
+  const state = { first: 0, end: candles.length, hover: -1, drag: null, prices: null };
+  const dates = candles.map(c => /^(?!0000)\d{4}-\d{2}-\d{2}/.test(c.date) ?
+    Date.parse(c.date.slice(0, 10) + "T00:00:00Z") : NaN);
+  const hasCalendar = dates.every((date, i) => Number.isFinite(date) && (i === 0 || date >= dates[i - 1]));
+  const dateStart = element("date-start"), dateEnd = element("date-end");
+  const dateError = element("date-error"), dateToggle = element("date-toggle"), datePanel = element("date-panel");
+  const datePresets = datePanel.querySelectorAll("[data-preset]");
+  function updateDateSummary() {
+    const text = dateStart.value + " – " + dateEnd.value;
+    element("date-summary").textContent = text;
+    dateToggle.setAttribute("aria-label", "日期范围 " + text);
+  }
+  if (hasCalendar) {
+    dateStart.value = candles[0].date.slice(0, 10);
+    dateEnd.value = candles[candles.length - 1].date.slice(0, 10);
+    updateDateSummary();
+  } else {
+    dateStart.disabled = dateEnd.disabled = dateToggle.disabled = true;
+    for (const button of datePresets) button.disabled = true;
+    element("date-unavailable").textContent = "日期缺失或未按顺序排列，无法选择日期范围。";
+  }
+  let allLow = Infinity, allHigh = -Infinity;
+  for (const candle of candles) {
+    allLow = Math.min(allLow, candle.Low);
+    allHigh = Math.max(allHigh, candle.High);
+  }
+  let plot = null;
+  let scheduled = false;
+  let sceneDirty = true, sceneWidth = 0, sceneHeight = 0, sceneScale = 0, scenePalette = "";
+  let wheelPanRemainder = 0;
+  let wheelZoomCount = null;
+
+  function schedule() {
+    if (!scheduled) {
+      scheduled = true;
+      requestAnimationFrame(() => { scheduled = false; render(); });
+    }
+  }
+  function invalidate() {
+    sceneDirty = true;
+    schedule();
+  }
+  function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
+  function dateLabel(index) { return candles[index].date || "#" + index; }
+  function clearHover() {
+    state.hover = -1;
+    detail.textContent = "将鼠标移到图表上查看 K 线数据。";
+    tooltip.hidden = true;
+  }
+  function priceLabels(high, low) {
+    const values = Array.from({ length: 5 }, (_, i) => high * (1 - i / 4) + low * (i / 4));
+    const distinct = new Set(values).size;
+    let precision = 8, labels;
+    do {
+      labels = values.map(value => Number(value.toPrecision(precision)).toString());
+      precision++;
+    } while (precision <= 17 && new Set(labels).size < distinct);
+    return labels;
+  }
+  function xAt(index) {
+    const count = state.end - state.first;
+    return count === 1 ? (plot.left + plot.right) / 2 + (index - state.first) * (plot.right - plot.left) :
+      plot.left + (index - state.first) * (plot.right - plot.left) / (count - 1);
+  }
+  function yAt(price) {
+    if (plot.high === plot.low) {
+      if (price > plot.high) return plot.top - 1000000;
+      if (price < plot.low) return plot.bottom + 1000000;
+      return (plot.top + plot.bottom) / 2;
+    }
+    let span = plot.high - plot.low;
+    let offset = plot.high - price;
+    if (!Number.isFinite(span)) {
+      span = plot.high / 2 - plot.low / 2;
+      offset = plot.high / 2 - price / 2;
+    }
+    return plot.top + clamp(offset / span, -1000000, 1000000) * (plot.bottom - plot.top);
+  }
+  function strokeLine(x0, y0, x1, y1, color, dashed = false, width = 1.5) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.setLineDash(dashed ? [7, 5] : []);
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function drawCenters(centers, fill, border) {
+    for (const center of centers || []) {
+      const x0 = xAt(center.Start.Index), x1 = xAt(center.End.Index);
+      if (x1 < plot.left || x0 > plot.right) continue;
+      const top = yAt(center.High), bottom = yAt(center.Low);
+      ctx.fillStyle = fill;
+      ctx.fillRect(x0, top, x1 - x0, bottom - top);
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x0, top, x1 - x0, bottom - top);
+    }
+  }
+  function drawScene(width, height, scale) {
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    const theme = getComputedStyle(root);
+    const palette = new Map();
+    const color = name => {
+      if (!palette.has(name)) palette.set(name, theme.getPropertyValue("--chart-" + name).trim());
+      return palette.get(name);
+    };
+    ctx.fillStyle = color("bg");
+    ctx.fillRect(0, 0, width, height);
+    let low = Infinity, high = -Infinity;
+    for (let i = state.first; i < state.end; i++) {
+      low = Math.min(low, candles[i].Low);
+      high = Math.max(high, candles[i].High);
+    }
+    if (state.prices) {
+      low = state.prices.low;
+      high = state.prices.high;
+    }
+    ctx.font = "12px ChartChinese, sans-serif";
+    const prices = priceLabels(high, low);
+    const labelWidth = Math.max(...prices.map(label => ctx.measureText(label).width));
+    const left = clamp(Math.ceil(labelWidth) + 12, 90, Math.max(90, width - 120));
+    plot = { left, right: width - 18, top: 16, bottom: height - 38, low, high };
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = color("grid");
+    ctx.fillStyle = color("text");
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    for (let i = 0; i <= 4; i++) {
+      const t = i / 4, y = plot.top + t * (plot.bottom - plot.top);
+      ctx.beginPath(); ctx.moveTo(plot.left, y); ctx.lineTo(plot.right, y); ctx.stroke();
+      ctx.fillText(prices[i], plot.left - 6, y);
+    }
+    const ticks = Math.min(4, Math.max(1, Math.floor((plot.right - plot.left) / 160)));
+    let previous = -1;
+    for (let i = 0; i <= ticks; i++) {
+      const index = state.first + Math.round((state.end - state.first - 1) * i / ticks);
+      if (index === previous) continue;
+      previous = index;
+      const x = xAt(index), label = dateLabel(index);
+      ctx.strokeStyle = color("grid");
+      ctx.beginPath(); ctx.moveTo(x, plot.top); ctx.lineTo(x, plot.bottom); ctx.stroke();
+      ctx.fillStyle = color("text");
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      const textWidth = ctx.measureText(label).width;
+      ctx.fillText(label, clamp(x - textWidth / 2, 0, width - textWidth), plot.bottom + 8);
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+    ctx.clip();
+    drawCenters(data.centers, color("center-fill"), color("center"));
+    drawCenters(data.strokeCenters, color("stroke-center-fill"), color("stroke-center"));
+    const count = state.end - state.first;
+    const bodyWidth = count === 1 ? 7 : clamp(Math.floor((plot.right - plot.left) / (count - 1) * 2 / 3), 1, 7);
+    for (let i = state.first; i < state.end;) {
+      const x = Math.round(xAt(i)), first = candles[i];
+      let j = i + 1, highest = first.High, lowest = first.Low, close = first.Close;
+      while (j < state.end && Math.round(xAt(j)) === x) {
+        highest = Math.max(highest, candles[j].High);
+        lowest = Math.min(lowest, candles[j].Low);
+        close = candles[j].Close;
+        j++;
+      }
+      const candleColor = color(close > first.Open ? "up" : close < first.Open ? "down" : "flat");
+      ctx.strokeStyle = candleColor; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, yAt(highest)); ctx.lineTo(x, yAt(lowest)); ctx.stroke();
+      ctx.fillStyle = candleColor;
+      const top = yAt(Math.max(first.Open, close)), bottom = yAt(Math.min(first.Open, close));
+      ctx.fillRect(x - bodyWidth / 2, top, bodyWidth, Math.max(1, bottom - top));
+      i = j;
+    }
+    if (strokeSwitch.checked) {
+      for (const stroke of data.strokes || []) {
+        if (stroke.End.Index < state.first || stroke.Start.Index >= state.end) continue;
+        strokeLine(xAt(stroke.Start.Index), yAt(stroke.Start.Price),
+          xAt(stroke.End.Index), yAt(stroke.End.Price), color("stroke"), false, 1);
+      }
+    }
+    for (const segment of data.segments || []) {
+      strokeLine(xAt(segment.Start.Index), yAt(segment.Start.Price),
+        xAt(segment.End.Index), yAt(segment.End.Price), color("segment"));
+    }
+    if (data.pending) {
+      strokeLine(xAt(data.pending.Start.Index), yAt(data.pending.Start.Price),
+        xAt(data.pending.End.Index), yAt(data.pending.End.Price), color("pending"), true);
+    }
+    ctx.restore();
+  }
+  function render() {
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width || !height) return;
+    const scale = window.devicePixelRatio || 1;
+    const theme = getComputedStyle(root);
+    const palette = sceneColors.map(name => theme.getPropertyValue("--chart-" + name).trim()).join("|");
+    if (sceneDirty || sceneWidth !== width || sceneHeight !== height || sceneScale !== scale ||
+        scenePalette !== palette || canvas.width !== Math.round(width * scale) ||
+        canvas.height !== Math.round(height * scale)) {
+      drawScene(width, height, scale);
+      if (scene.width !== canvas.width || scene.height !== canvas.height) {
+        scene.width = canvas.width;
+        scene.height = canvas.height;
+      } else {
+        sceneContext.clearRect(0, 0, scene.width, scene.height);
+      }
+      sceneContext.drawImage(canvas, 0, 0);
+      sceneWidth = width;
+      sceneHeight = height;
+      sceneScale = scale;
+      scenePalette = palette;
+      sceneDirty = false;
+    } else {
+      ctx.save();
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(scene, 0, 0);
+      ctx.restore();
+    }
+    const color = name => theme.getPropertyValue("--chart-" + name).trim();
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plot.left, plot.top, plot.right - plot.left, plot.bottom - plot.top);
+    ctx.clip();
+    if (state.hover >= state.first && state.hover < state.end) {
+      strokeLine(xAt(state.hover), plot.top, xAt(state.hover), plot.bottom, color("crosshair"), true);
+    }
+    if (state.drag && state.drag.mode === "select") {
+      const drag = state.drag;
+      const x = Math.min(drag.x, drag.currentX), y = Math.min(drag.y, drag.currentY);
+      const w = Math.abs(drag.currentX - drag.x), h = Math.abs(drag.currentY - drag.y);
+      ctx.fillStyle = color("selection");
+      ctx.strokeStyle = color("segment");
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 3]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+  function addMonths(value, months) {
+    const date = new Date(value);
+    const day = date.getUTCDate();
+    date.setUTCDate(1);
+    date.setUTCMonth(date.getUTCMonth() + months);
+    const month = date.getUTCMonth();
+    date.setUTCDate(day);
+    if (date.getUTCMonth() !== month) date.setUTCDate(0);
+    return date.getTime();
+  }
+  function coversMonth(first, last) {
+    return dates[last] >= addMonths(dates[first], 1);
+  }
+  function last200Days() {
+    return dates[dates.length - 1] - 199 * 24 * 60 * 60 * 1000;
+  }
+  function setWindow(first, count, anchor = 0.5) {
+    count = clamp(count, 1, candles.length);
+    first = clamp(first, 0, candles.length - count);
+    const position = first + anchor * (count - 1);
+    const startFor = size => clamp(Math.round(position - anchor * (size - 1)), 0, candles.length - size);
+    if (hasCalendar) {
+      let low = count, high = candles.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        const start = startFor(mid);
+        if (coversMonth(start, start + mid - 1)) high = mid;
+        else low = mid + 1;
+      }
+      count = low;
+    } else {
+      count = Math.max(count, Math.min(20, candles.length));
+    }
+    state.first = startFor(count);
+    state.end = state.first + count;
+    if (hasCalendar) {
+      dateStart.value = candles[state.first].date.slice(0, 10);
+      dateEnd.value = candles[state.end - 1].date.slice(0, 10);
+      updateDateSummary();
+      dateError.textContent = "";
+      for (const button of datePresets) button.setAttribute("aria-pressed", "false");
+    }
+    wheelPanRemainder = 0;
+    wheelZoomCount = null;
+    clearHover();
+    invalidate();
+  }
+  function zoom(factor, anchor, priceAnchor = 0.5, wheelCount = null) {
+    const count = state.end - state.first;
+    let next = Math.round(wheelCount === null ? count * factor : wheelCount);
+    if (wheelCount === null && factor < 1 && count > 1) next = Math.min(next, count - 1);
+    if (wheelCount === null && factor > 1 && count < candles.length) next = Math.max(next, count + 1);
+    next = clamp(next, 1, candles.length);
+    const position = state.first + anchor * (count - 1);
+    if (state.prices) {
+      const { low, high } = state.prices;
+      const change = (high / 2 - low / 2) * (factor - 1);
+      const newLow = clamp(low - change * (2 * (1 - priceAnchor)), -Number.MAX_VALUE, Number.MAX_VALUE);
+      const newHigh = clamp(high + change * (2 * priceAnchor), -Number.MAX_VALUE, Number.MAX_VALUE);
+      state.prices = factor > 1 && next === candles.length && newLow <= allLow && newHigh >= allHigh ?
+        null : { low: newLow, high: newHigh };
+    }
+    setWindow(Math.round(position - anchor * (next - 1)), next, anchor);
+  }
+  element("zoom-in").addEventListener("click", () => zoom(0.7, 0.5));
+  element("zoom-out").addEventListener("click", () => zoom(1.4, 0.5));
+  strokeSwitch.addEventListener("change", () => {
+    element("stroke-legend").hidden = !strokeSwitch.checked;
+    invalidate();
+  });
+  element("theme").addEventListener("change", event => {
+    root.classList.toggle("is-dark", event.currentTarget.checked);
+    invalidate();
+  });
+  element("reset").addEventListener("click", () => {
+    state.prices = null;
+    setWindow(0, candles.length);
+  });
+  function applyDates() {
+    const start = dateStart.value, end = dateEnd.value;
+    const startDate = Date.parse(start + "T00:00:00Z"), endDate = Date.parse(end + "T00:00:00Z");
+    if (!Number.isFinite(startDate) || !Number.isFinite(endDate) || startDate > endDate) {
+      dateError.textContent = "请选择有效的开始和结束日期。";
+      return;
+    }
+    const first = dates.findIndex(date => date >= startDate);
+    let last = dates.length - 1;
+    while (last >= 0 && dates[last] > endDate) last--;
+    if (first < 0 || last < first) {
+      dateError.textContent = "所选日期范围内没有数据。";
+      return;
+    }
+    state.prices = null;
+    setWindow(first, last - first + 1);
+  }
+  dateStart.addEventListener("change", applyDates);
+  dateEnd.addEventListener("change", applyDates);
+  function setDatePanelOpen(open) {
+    datePanel.hidden = !open;
+    dateToggle.setAttribute("aria-expanded", String(open));
+  }
+  dateToggle.addEventListener("click", () => setDatePanelOpen(datePanel.hidden));
+  document.addEventListener("pointerdown", event => {
+    if (!datePanel.hidden && !element("date-toggle").parentElement.contains(event.target)) setDatePanelOpen(false);
+  });
+  document.addEventListener("focusin", event => {
+    if (!datePanel.hidden && !element("date-toggle").parentElement.contains(event.target)) setDatePanelOpen(false);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !datePanel.hidden) {
+      setDatePanelOpen(false);
+      dateToggle.focus();
+    }
+  });
+  for (const button of datePresets) {
+    button.addEventListener("click", () => {
+      const preset = button.dataset.preset;
+      const cutoff = preset === "all" ? dates[0] :
+        preset === "200d" ? last200Days() : addMonths(dates[dates.length - 1], -Number(preset));
+      const first = dates.findIndex(date => date >= cutoff);
+      state.prices = null;
+      setWindow(first, candles.length - first, 1);
+      button.setAttribute("aria-pressed", "true");
+      setDatePanelOpen(false);
+      dateToggle.focus();
+    });
+  }
+  canvas.addEventListener("wheel", event => {
+    event.preventDefault();
+    if (!plot || state.drag) return;
+    const horizontal = (event.deltaX !== 0 && (event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY))) ||
+      (event.shiftKey && event.deltaY !== 0);
+    if (horizontal) {
+      wheelZoomCount = null;
+      const count = state.end - state.first;
+      const width = plot.right - plot.left;
+      const delta = event.deltaX || event.deltaY;
+      const pixels = delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? width : 1);
+      if ((pixels < 0 && state.first === 0) || (pixels > 0 && state.end === candles.length)) {
+        wheelPanRemainder = 0;
+        return;
+      }
+      wheelPanRemainder += pixels * Math.max(count - 1, width / 120) / width;
+      const shift = Math.trunc(wheelPanRemainder);
+      if (shift !== 0) {
+        const next = clamp(state.first + shift, 0, candles.length - count);
+        const remainder = wheelPanRemainder - shift;
+        setWindow(next, count);
+        if (!((shift < 0 && next === 0) || (shift > 0 && next === candles.length - count))) {
+          wheelPanRemainder = remainder;
+        }
+      }
+      return;
+    }
+    if (event.deltaY === 0) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? plot.bottom - plot.top : 1);
+    const factor = Math.exp(clamp(pixels, -1000, 1000) * Math.log(1.05) / 100);
+    const count = clamp((wheelZoomCount ?? (state.end - state.first)) * factor, 1, candles.length);
+    zoom(factor, clamp((x - plot.left) / (plot.right - plot.left), 0, 1),
+      clamp((y - plot.top) / (plot.bottom - plot.top), 0, 1), count);
+    wheelZoomCount = Math.round(count) < state.end - state.first ? state.end - state.first : count;
+  }, { passive: false });
+  canvas.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || !plot || state.drag) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    if (x < plot.left || x > plot.right || y < plot.top || y > plot.bottom) return;
+    wheelPanRemainder = 0;
+    wheelZoomCount = null;
+    clearHover();
+    if (event.shiftKey) {
+      state.drag = {
+        mode: "pan", pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+        first: state.first, count: state.end - state.first,
+        low: plot.low, high: plot.high, prices: state.prices
+      };
+    } else {
+      state.drag = { mode: "select", pointerId: event.pointerId, x, y, currentX: x, currentY: y };
+    }
+    schedule();
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener("pointermove", event => {
+    if (!plot) return;
+    if (state.drag) {
+      if (event.pointerId !== state.drag.pointerId) return;
+      if (state.drag.mode === "pan") {
+        const drag = state.drag;
+        const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (plot.right - plot.left));
+        const dy = (event.clientY - drag.y) / (plot.bottom - plot.top);
+        if (dy !== 0 && drag.high !== drag.low) {
+          const shift = (drag.high / 2 - drag.low / 2) * dy * 2;
+          const low = drag.low + shift, high = drag.high + shift;
+          if (Number.isFinite(low) && Number.isFinite(high)) state.prices = { low, high };
+        } else {
+          state.prices = drag.prices;
+        }
+        setWindow(drag.first - delta, drag.count);
+      } else {
+        const rect = canvas.getBoundingClientRect();
+        state.drag.currentX = clamp(event.clientX - rect.left, plot.left, plot.right);
+        state.drag.currentY = clamp(event.clientY - rect.top, plot.top, plot.bottom);
+        schedule();
+      }
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    if (x < plot.left || x > plot.right || y < plot.top || y > plot.bottom) {
+      clearHover();
+    } else {
+      const fraction = (x - plot.left) / (plot.right - plot.left);
+      state.hover = state.first + Math.round(fraction * (state.end - state.first - 1));
+      const c = candles[state.hover];
+      const label = dateLabel(state.hover);
+      const values = [`开 ${c.Open}`, `高 ${c.High}`, `低 ${c.Low}`, `收 ${c.Close}`];
+      detail.textContent = `${label} ${values.join(" ")}`;
+      tooltip.textContent = [label, ...values].join("\n");
+      tooltip.hidden = false;
+      const bounds = chart.getBoundingClientRect();
+      const px = event.clientX - bounds.left, py = event.clientY - bounds.top;
+      const left = px + 12 + tooltip.offsetWidth <= chart.clientWidth ? px + 12 : px - tooltip.offsetWidth - 12;
+      const top = py + 12 + tooltip.offsetHeight <= chart.clientHeight ? py + 12 : py - tooltip.offsetHeight - 12;
+      tooltip.style.left = chart.scrollLeft + clamp(left, 0, Math.max(0, chart.clientWidth - tooltip.offsetWidth)) + "px";
+      tooltip.style.top = chart.scrollTop + clamp(top, 0, Math.max(0, chart.clientHeight - tooltip.offsetHeight)) + "px";
+    }
+    schedule();
+  });
+  canvas.addEventListener("pointerup", event => {
+    if (!state.drag || event.pointerId !== state.drag.pointerId) return;
+    const drag = state.drag;
+    if (drag.mode === "select") {
+      const rect = canvas.getBoundingClientRect();
+      const endX = clamp(event.clientX - rect.left, plot.left, plot.right);
+      if (Math.abs(endX - drag.x) >= 5) {
+        const indexAt = x => state.first + Math.round((x - plot.left) * (state.end - state.first - 1) / (plot.right - plot.left));
+        const first = indexAt(Math.min(drag.x, endX));
+        const last = indexAt(Math.max(drag.x, endX));
+        state.prices = null;
+        state.drag = null;
+        setWindow(first, last - first + 1);
+        return;
+      }
+    }
+    state.drag = null;
+    schedule();
+  });
+  const cancelDrag = event => {
+    if (state.drag && event.pointerId === state.drag.pointerId) {
+      state.drag = null;
+      schedule();
+    }
+  };
+  canvas.addEventListener("pointercancel", cancelDrag);
+  canvas.addEventListener("lostpointercapture", cancelDrag);
+  canvas.addEventListener("pointerleave", () => {
+    if (!state.drag) {
+      clearHover();
+      schedule();
+    }
+  });
+  window.addEventListener("resize", invalidate);
+  document.fonts.ready.then(invalidate);
+  const first = hasCalendar ?
+    dates.findIndex(date => date >= addMonths(dates[dates.length - 1], -36)) :
+    0;
+  setWindow(first, candles.length - first, 1);
+})();
+</script>
+</div>
