@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"html"
 	"log"
 	"os"
 	"strconv"
@@ -60,6 +61,35 @@ func loadCandles(path, code string, market int) ([]chanlun.Candle, error) {
 	return candles, nil
 }
 
+func renderIndex(output *bytes.Buffer, candles []chanlun.Candle, name string) error {
+	result, err := chanlun.Analyze(candles)
+	if err != nil {
+		return fmt.Errorf("%s: analyze: %w", name, err)
+	}
+	strokeStatus, segmentStatus := "未到三笔", "未到三段"
+	if len(result.Strokes) >= 3 {
+		strokeStatus = "未背驰"
+		if chanlun.IsLastStrokeDivergent(result.Strokes) {
+			strokeStatus = "背驰"
+		}
+	}
+	if len(result.Segments) >= 3 {
+		segmentStatus = "未背驰"
+		if chanlun.IsLastSegmentDivergent(result.Segments) {
+			segmentStatus = "背驰"
+		}
+	}
+	if len(candles) == 0 {
+		return fmt.Errorf("%s: no candles", name)
+	}
+	fmt.Fprintf(output, `<p class="index-summary">%s · 日期 %s（全部数据）<br>最近笔: %s　|　最近线段: %s</p>`+"\n",
+		html.EscapeString(name), candles[len(candles)-1].Date.Format("2006-01-02"), strokeStatus, segmentStatus)
+	if err := chanlun.RenderHTML(output, candles, name); err != nil {
+		return fmt.Errorf("%s: render HTML: %w", name, err)
+	}
+	return nil
+}
+
 func main() {
 	shanghaiPath := flag.String("shanghai", "testdata/shanghai-index.json", "Shanghai index JSON file")
 	shenzhenPath := flag.String("shenzhen", "testdata/shenzhen-index.json", "Shenzhen index JSON file")
@@ -74,11 +104,11 @@ func main() {
 		log.Fatal(err)
 	}
 	var output bytes.Buffer
-	output.WriteString("<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>上证指数与深证成指</title></head><body>\n")
-	if err := chanlun.RenderHTML(&output, shanghai, "上证指数"); err != nil {
+	output.WriteString("<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>上证指数与深证成指</title><style>.index-summary { max-width: 1736px; margin: 24px auto 0; padding: 12px 16px; border-radius: 8px; background: #f4f7fb; color: #2d323a; font: 14px/1.6 ChartDivergence, ChartChinese, sans-serif; }</style></head><body>\n")
+	if err := renderIndex(&output, shanghai, "上证指数"); err != nil {
 		log.Fatal(err)
 	}
-	if err := chanlun.RenderHTML(&output, shenzhen, "深证成指"); err != nil {
+	if err := renderIndex(&output, shenzhen, "深证成指"); err != nil {
 		log.Fatal(err)
 	}
 	output.WriteString("\n</body></html>\n")

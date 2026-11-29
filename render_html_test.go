@@ -60,6 +60,19 @@ func TestRenderHTMLData(t *testing.T) {
 	if strings.Contains(html, `data-role="range"`) {
 		t.Fatal("HTML fragment must not display the candle count")
 	}
+	legendStart := strings.Index(html, `<div class="legend">`)
+	if legendStart < 0 {
+		t.Fatal("chart legend missing")
+	}
+	legendEnd := strings.Index(html[legendStart:], `</div>`)
+	if legendEnd < 0 {
+		t.Fatal("chart legend missing")
+	}
+	legend := html[legendStart : legendStart+legendEnd]
+	if strings.Contains(legend, "笔涨跌") || strings.Contains(legend, "背驰") ||
+		!strings.Contains(legend, `data-role="stroke-legend"`) {
+		t.Fatal("unexpected chart legend")
+	}
 	if !strings.Contains(html, `data:font/ttf;base64,`) || strings.Contains(html, "ZgotmplZ") ||
 		strings.Contains(html, `<script src=`) {
 		t.Fatal("HTML must contain a usable embedded font and no external script")
@@ -84,7 +97,11 @@ func TestRenderHTMLData(t *testing.T) {
 		t.Fatalf("incorrect candle data: %+v", data.Candles)
 	}
 	if !reflect.DeepEqual(data.Strokes, result.Strokes) ||
+		!reflect.DeepEqual(data.StrokeMoves, strokeStrengths(result.Strokes)) ||
+		!reflect.DeepEqual(data.Divergences, strokeDivergences(strokeStrengths(result.Strokes))) ||
 		!reflect.DeepEqual(data.Segments, result.Segments) ||
+		!reflect.DeepEqual(data.SegmentMoves, segmentStrengths(result.Segments)) ||
+		!reflect.DeepEqual(data.SegmentDivergences, segmentDivergences(segmentStrengths(result.Segments))) ||
 		!reflect.DeepEqual(data.Centers, result.Centers) ||
 		!reflect.DeepEqual(data.StrokeCenters, result.StrokeCenters) {
 		t.Fatalf("chart structures differ from analysis: %+v", data)
@@ -131,6 +148,87 @@ func TestRenderHTMLConcurrent(t *testing.T) {
 				t.Fatal("missing or unescaped chart title")
 			}
 		})
+	}
+}
+
+func TestRenderHTMLDivergenceMarker(t *testing.T) {
+	browser := os.Getenv("CHAN_CHROMIUM")
+	if browser == "" {
+		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
+	}
+	candles := htmlTestCandles()
+	result, err := Analyze(candles)
+	if err != nil || len(strokeDivergences(strokeStrengths(result.Strokes))) == 0 {
+		t.Fatalf("fixture needs a divergence: %v", err)
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	const setup = `<script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.marks = []; window.lines = []; window.rects = []; window.panels = [];
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if (text === "背驰") window.marks.push({x, y, font: this.font});
+  if ((text === "线段" || text === "笔") && this.textAlign === "center") window.panels.push({text, y});
+  return fillText.call(this, text, x, y, ...args);
+};
+const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+CanvasRenderingContext2D.prototype.fillRect = function(x, y, w, h) {
+  if (this.fillStyle === "#cd2b2b" || this.fillStyle === "#008b58") window.rects.push({x, y, w, h});
+  return fillRect.call(this, x, y, w, h);
+};
+const lineTo = CanvasRenderingContext2D.prototype.lineTo;
+CanvasRenderingContext2D.prototype.lineTo = function(x, y) {
+  if (this.fillStyle === "#8c32b4") window.lines.push({x, y});
+  return lineTo.call(this, x, y);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  const ok = window.marks.some(mark => mark.font.includes("ChartDivergence") &&
+    window.rects.some(rect => Math.abs(mark.x - (rect.x + Math.floor(rect.w / 2))) < 0.1 &&
+      Math.abs(mark.y - (rect.y - 17)) < 0.1 &&
+      window.lines.some(line => Math.abs(line.x - mark.x) < 0.1 && Math.abs(line.y - (rect.y + 1)) < 0.1)));
+  const root = document.querySelector(".chanlun-chart"), canvas = root.querySelector("canvas");
+  const data = JSON.parse(root.querySelector("script").textContent.match(/const data = (.*?);/)[1]);
+  const segmentPanel = window.panels.find(panel => panel.text === "线段");
+  const strokePanel = window.panels.find(panel => panel.text === "笔");
+  const segmentsShown = segmentPanel && strokePanel && segmentPanel.y < strokePanel.y &&
+    data.segmentStrengths.length === data.segments.length &&
+    data.segmentStrengths.every(segment => {
+      const x = Math.round(90 + segment.End.Index * (canvas.clientWidth - 18 - 90) / (data.candles.length - 1));
+      return window.rects.some(rect => x === rect.x + Math.floor(rect.w / 2) &&
+        rect.y > segmentPanel.y - canvas.clientHeight * 0.1 && rect.y + rect.h < strokePanel.y);
+    });
+  document.body.dataset.markerTest = ok && segmentsShown ? "ok" :
+    JSON.stringify({marks: window.marks, rects: window.rects, panels: window.panels, lines: window.lines});
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8">` + setup + `</head><body>` + output.String() + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "marker.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(dom, []byte(`data-marker-test="ok"`)) {
+		start := bytes.Index(dom, []byte("data-marker-test="))
+		if start >= 0 {
+			end := bytes.IndexByte(dom[start:], '>')
+			if end > 0 {
+				t.Fatalf("Chinese divergence label or arrow missing: %s", dom[start:start+end])
+			}
+		}
+		t.Fatal("Chinese divergence label or arrow test did not complete")
 	}
 }
 
@@ -373,7 +471,9 @@ window.addEventListener("load", () => {
       countStrokeColor("#b6c7d6") === 0, "strokes remain visible after toggle");
     other("reset").click();
     const canvas = element("chart"), rect = () => canvas.getBoundingClientRect();
-    const left = 90, right = canvas.clientWidth - 18, top = 16, bottom = canvas.clientHeight - 38;
+    const height = canvas.clientHeight;
+    const strengthHeight = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
+    const left = 90, right = canvas.clientWidth - 18, top = 16, bottom = height - 38 - strengthHeight;
     const x = t => left + t * (right - left), y = t => top + t * (bottom - top);
     const pointer = (kind, px, py, shiftKey = false) => {
       const event = new PointerEvent(kind, {pointerId: 1, button: 0, clientX: rect().left + px,
@@ -845,12 +945,19 @@ func TestChineseFontCoversHTML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	markerFont, err := opentype.Parse(divergenceFont)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var buffer sfnt.Buffer
 	for _, r := range chartHTML + "上证指数深证成指" {
 		if !unicode.Is(unicode.Han, r) && !(r >= 0x3000 && r <= 0x303f) && !(r >= 0xff00 && r <= 0xffef) {
 			continue
 		}
 		glyph, err := parsed.GlyphIndex(&buffer, r)
+		if err == nil && glyph == 0 {
+			glyph, err = markerFont.GlyphIndex(&buffer, r)
+		}
 		if err != nil || glyph == 0 {
 			t.Errorf("missing glyph %q: %v", r, err)
 		}

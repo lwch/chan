@@ -132,7 +132,7 @@ func hasFeatureFractalBefore(strokes []Stroke, start, before int) bool {
 func makeSegments(strokes []Stroke) []Segment {
 	var result []Segment
 	var pending []Segment
-	var saved []Segment
+	recovering := false
 	start := 0
 	minEnd := 2
 	for start+2 < len(strokes) {
@@ -142,7 +142,7 @@ func makeSegments(strokes []Stroke) []Segment {
 		}
 		broken := startBreak(strokes, start, len(strokes)-1)
 		if broken >= 0 && (!ok || broken <= confirmation) {
-			if len(result) == 0 && len(saved) == 0 {
+			if len(result) == 0 && !recovering {
 				start++
 				minEnd = start + 2
 				continue
@@ -154,10 +154,7 @@ func makeSegments(strokes []Stroke) []Segment {
 				break
 			}
 			if (invalidatedSplit || !hasFeatureFractalBefore(strokes, start, broken)) && (len(pending) > 0 || len(result) > 0) {
-				// Keep the last confirmed result until an extended segment is confirmed.
-				if len(saved) == 0 {
-					saved = append([]Segment(nil), result...)
-				}
+				recovering = true
 				var previous Segment
 				if len(pending) > 0 {
 					previous = pending[len(pending)-1]
@@ -185,7 +182,7 @@ func makeSegments(strokes []Stroke) []Segment {
 			continue
 		}
 		if !ok {
-			if len(result) == 0 && len(saved) == 0 && !overlapsFirstThree(strokes, start) {
+			if len(result) == 0 && !recovering && !overlapsFirstThree(strokes, start) {
 				start++
 				minEnd = start + 2
 				continue
@@ -199,12 +196,9 @@ func makeSegments(strokes []Stroke) []Segment {
 			Start:     strokes[start].Start, End: strokes[end].End,
 			StartStroke: start, EndStroke: end,
 		})
-		saved = nil
+		recovering = false
 		start = end + 1
 		minEnd = start + 2
-	}
-	if len(saved) > 0 {
-		return saved
 	}
 	return result
 }

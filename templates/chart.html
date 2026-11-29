@@ -148,6 +148,10 @@
   const element = role => root.querySelector(`[data-role="${role}"]`);
   const data = {{.Data}};
   const candles = data.candles;
+  const strokeStrengths = data.strokeStrengths || [];
+  const segmentStrengths = data.segmentStrengths || [];
+  const strokeDivergenceEnds = new Set((data.strokeDivergences || []).map(item => item.End.Index));
+  const segmentDivergenceEnds = new Set((data.segmentDivergences || []).map(item => item.End.Index));
   const canvas = element("chart");
   const chart = canvas.parentElement;
   const ctx = canvas.getContext("2d");
@@ -217,6 +221,10 @@
     } while (precision <= 17 && new Set(labels).size < distinct);
     return labels;
   }
+  function strengthValue(value) {
+    if (!Number.isFinite(value)) return "";
+    return Number(value.toPrecision(4)).toString();
+  }
   function xAt(index) {
     const count = state.end - state.first;
     return count === 1 ? (plot.left + plot.right) / 2 + (index - state.first) * (plot.right - plot.left) :
@@ -283,7 +291,11 @@
     const prices = priceLabels(high, low);
     const labelWidth = Math.max(...prices.map(label => ctx.measureText(label).width));
     const left = clamp(Math.ceil(labelWidth) + 12, 90, Math.max(90, width - 120));
-    plot = { left, right: width - 18, top: 16, bottom: height - 38, low, high };
+    let strengthAreaHeight = clamp(Math.round(height * 0.16), 56, 140);
+    strengthAreaHeight = Math.min(strengthAreaHeight, Math.max(28, height - 120));
+    const segmentAreaHeight = segmentStrengths.length ?
+      Math.min(strengthAreaHeight, Math.max(0, height - 120 - strengthAreaHeight)) : 0;
+    plot = { left, right: width - 18, top: 16, bottom: height - 38 - strengthAreaHeight - segmentAreaHeight, low, high };
     ctx.lineWidth = 1;
     ctx.strokeStyle = color("grid");
     ctx.fillStyle = color("text");
@@ -335,10 +347,13 @@
       i = j;
     }
     if (strokeSwitch.checked) {
-      for (const stroke of data.strokes || []) {
+      const strokes = data.strokes || [];
+      for (let i = 0; i < strokes.length; i++) {
+        const stroke = strokes[i];
         if (stroke.End.Index < state.first || stroke.Start.Index >= state.end) continue;
-        strokeLine(xAt(stroke.Start.Index), yAt(stroke.Start.Price),
-          xAt(stroke.End.Index), yAt(stroke.End.Price), color("stroke"), false, 1);
+        const x0 = xAt(stroke.Start.Index), y0 = yAt(stroke.Start.Price);
+        const x1 = xAt(stroke.End.Index), y1 = yAt(stroke.End.Price);
+        strokeLine(x0, y0, x1, y1, color("stroke"), false, 1);
       }
     }
     for (const segment of data.segments || []) {
@@ -350,6 +365,104 @@
         xAt(data.pending.End.Index), yAt(data.pending.End.Price), color("pending"), true);
     }
     ctx.restore();
+    function drawStrengthBars(strengths, strengthTop, strengthBottom, label, divergenceEnds) {
+      if (strengthTop >= strengthBottom || !strengths.length) return;
+      ctx.save();
+      ctx.font = "12px ChartDivergence, ChartChinese, sans-serif";
+      const badgeWidth = ctx.measureText("背驰").width + 12;
+      ctx.restore();
+      ctx.fillStyle = color("text");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, plot.left / 2, (strengthTop + strengthBottom) / 2);
+      const strengthBars = new Map();
+      let maxMagnitude = 0;
+      for (const strength of strengths) {
+        if (!strength || !Number.isFinite(strength.Magnitude)) continue;
+        const x = Math.round(xAt(strength.End.Index));
+        if (x < plot.left || x > plot.right) continue;
+        const current = strengthBars.get(x);
+        const divergence = divergenceEnds.has(strength.End.Index);
+        if (!current || strength.Magnitude > current.Magnitude) {
+          strengthBars.set(x, { Magnitude: strength.Magnitude, Direction: strength.Direction, Divergence: divergence });
+        }
+        maxMagnitude = Math.max(maxMagnitude, strength.Magnitude);
+      }
+      if (maxMagnitude > 0 && strengthBars.size) {
+        ctx.strokeStyle = color("grid");
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(plot.left, strengthBottom);
+        ctx.lineTo(plot.right, strengthBottom);
+        ctx.stroke();
+        ctx.fillStyle = color("grid");
+        ctx.globalAlpha = 0.25;
+        ctx.fillRect(plot.left, strengthTop, plot.right - plot.left, strengthBottom - strengthTop);
+        ctx.globalAlpha = 1;
+        const barWidth = clamp(Math.round((plot.right - plot.left) / Math.max(1, strengthBars.size * 3)), 2, 10);
+        for (const [x, strength] of strengthBars) {
+          const ratio = strength.Magnitude / maxMagnitude;
+          const labelSpace = 46;
+          const barHeight = Math.max(1, Math.round((0.45 + 0.55 * Math.sqrt(ratio)) * (strengthBottom - strengthTop - labelSpace)));
+          ctx.fillStyle = strength.Direction > 0 ? color("up") : strength.Direction < 0 ? color("down") : color("flat");
+          const left = x - Math.floor(barWidth / 2);
+          const top = strengthBottom - barHeight;
+          ctx.fillRect(left, top, barWidth, barHeight);
+          ctx.strokeStyle = color("bg");
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(left, top + 0.5);
+          ctx.lineTo(left + barWidth, top + 0.5);
+          ctx.stroke();
+          if (barWidth >= 4) {
+            const value = strengthValue(strength.Magnitude);
+            if (value) {
+              ctx.fillStyle = color("text");
+              ctx.textAlign = strength.Divergence ? "left" : "center";
+              ctx.textBaseline = "bottom";
+              const valueY = Math.max(strengthTop + 10, top - 2);
+              const valueX = strength.Divergence ? Math.min(x + badgeWidth / 2 + 5, width - ctx.measureText(value).width) : x;
+              ctx.fillText(value, valueX, valueY);
+            }
+          }
+          if (strength.Divergence) {
+            ctx.save();
+            ctx.font = "12px ChartDivergence, ChartChinese, sans-serif";
+            const badgeX = clamp(x - badgeWidth / 2, 0, width - badgeWidth);
+            const badgeY = top - 27, badgeHeight = 20, radius = 6;
+            ctx.fillStyle = color("pending");
+            ctx.beginPath();
+            ctx.moveTo(badgeX + radius, badgeY);
+            ctx.lineTo(badgeX + badgeWidth - radius, badgeY);
+            ctx.quadraticCurveTo(badgeX + badgeWidth, badgeY, badgeX + badgeWidth, badgeY + radius);
+            ctx.lineTo(badgeX + badgeWidth, badgeY + badgeHeight - radius);
+            ctx.quadraticCurveTo(badgeX + badgeWidth, badgeY + badgeHeight, badgeX + badgeWidth - radius, badgeY + badgeHeight);
+            ctx.lineTo(badgeX + radius, badgeY + badgeHeight);
+            ctx.quadraticCurveTo(badgeX, badgeY + badgeHeight, badgeX, badgeY + badgeHeight - radius);
+            ctx.lineTo(badgeX, badgeY + radius);
+            ctx.quadraticCurveTo(badgeX, badgeY, badgeX + radius, badgeY);
+            ctx.closePath();
+            ctx.fill();
+            ctx.beginPath();
+            ctx.moveTo(x - 4, badgeY + badgeHeight - 1);
+            ctx.lineTo(x + 4, badgeY + badgeHeight - 1);
+            ctx.lineTo(x, top + 1);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = color("bg");
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("背驰", badgeX + badgeWidth / 2, badgeY + badgeHeight / 2);
+            ctx.restore();
+          }
+        }
+      }
+    }
+    const strengthTop = plot.bottom + 24;
+    if (segmentAreaHeight) {
+      drawStrengthBars(segmentStrengths, strengthTop, strengthTop + segmentAreaHeight - 8, "线段", segmentDivergenceEnds);
+    }
+    drawStrengthBars(strokeStrengths, strengthTop + segmentAreaHeight, height - 3, "笔", strokeDivergenceEnds);
   }
   function render() {
     const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -664,6 +777,21 @@
       clearHover();
       schedule();
     }
+  });
+  const cancelActiveDrag = () => {
+    if (!state.drag) return;
+    const pointerId = state.drag.pointerId;
+    state.drag = null;
+    if (Number.isInteger(pointerId) && canvas.hasPointerCapture && canvas.hasPointerCapture(pointerId)) {
+      canvas.releasePointerCapture(pointerId);
+    }
+    schedule();
+  };
+  root.ownerDocument.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    if (!state.drag) return;
+    event.preventDefault();
+    cancelActiveDrag();
   });
   window.addEventListener("resize", invalidate);
   document.fonts.ready.then(invalidate);

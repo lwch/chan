@@ -198,13 +198,43 @@ func TestSegmentExtendsAcrossUnconfirmedReversal(t *testing.T) {
 		}
 		strokes := strokesFromPrices(values...)
 		short := makeSegments(strokes[:15])
-		if len(short) != 1 || short[0].EndStroke != 10 {
-			t.Fatalf("sign %v: unconfirmed extension changed previous segment: %+v", sign, short)
+		if len(short) != 0 {
+			t.Fatalf("sign %v: invalidated segment must not remain confirmed: %+v", sign, short)
 		}
 		got := makeSegments(strokes)
 		if len(got) < 2 || got[0].StartStroke != 0 || got[0].EndStroke != 14 ||
 			got[1].StartStroke != 15 {
 			t.Fatalf("sign %v: unconfirmed reversal was not absorbed: %+v", sign, got)
+		}
+	}
+}
+
+func TestInvalidatedSegmentBecomesPending(t *testing.T) {
+	prices := []float64{
+		11864.11, 9865.87, 11560.35, 10202.23, 11134.55, 10460.20,
+		10780.53, 9693.80, 11045.96, 9119.60, 9990.03, 9799.65,
+		10418.44, 9987.41, 10295.40, 9950.14, 13806.69, 12677.44,
+		13700.25, 12448.32, 13398.25, 12851.22, 14532.90, 13726.86,
+		14536.08, 13169.25, 16207.75, 14681.64, 16374.02, 13068.56,
+		14733.90, 9979.06,
+	}
+	for _, sign := range []float64{1, -1} {
+		values := make([]float64, len(prices))
+		for i, price := range prices {
+			values[i] = sign * price
+		}
+		strokes := strokesFromPrices(values...)
+		before := makeSegments(strokes[:15])
+		if len(before) != 2 || before[1].StartStroke != 9 || before[1].EndStroke != 11 {
+			t.Fatalf("sign %v: initial segment not confirmed: %+v", sign, before)
+		}
+		segments := makeSegments(strokes)
+		if len(segments) != 1 || segments[0].StartStroke != 0 || segments[0].EndStroke != 8 {
+			t.Fatalf("sign %v: invalidated segment retained: %+v", sign, segments)
+		}
+		start, end, ok := pendingSegment(strokes, segments)
+		if !ok || start != strokes[9].Start || end != strokes[27].End {
+			t.Fatalf("sign %v: pending extension: %v %+v -> %+v", sign, ok, start, end)
 		}
 	}
 }
@@ -252,7 +282,7 @@ func TestSegmentInvalidatedSplitDoesNotRepeat(t *testing.T) {
 				137, 152, 136, 139, 119, 137, 120, 134, 120, 124, 120, 126, 114,
 				129, 119, 138, 129, 130, 117, 122, 114, 133, 129, 143,
 			},
-			[][2]int{{2, 4}},
+			nil,
 		},
 	}
 	for _, tt := range tests {

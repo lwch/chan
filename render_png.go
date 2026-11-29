@@ -16,10 +16,14 @@ import (
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/font/opentype"
 	"golang.org/x/image/math/fixed"
+	"golang.org/x/image/vector"
 )
 
 //go:embed fonts/NotoSansSC-subset.ttf
 var chineseFont []byte
+
+//go:embed fonts/NotoSansSC-divergence.ttf
+var divergenceFont []byte
 
 const (
 	chartWidth  = 1600
@@ -92,15 +96,34 @@ func RenderPNG(w io.Writer, candles []Candle, dimensions ...int) error {
 	if err != nil {
 		return fmt.Errorf("render PNG: %w", err)
 	}
+	strengths := strokeStrengths(result.Strokes)
+	segmentMoves := segmentStrengths(result.Segments)
 	face, err := chartFont()
 	if err != nil {
 		return fmt.Errorf("render PNG: Chinese font: %w", err)
 	}
 	defer face.Close()
+	markerFace, err := fontFace(divergenceFont)
+	if err != nil {
+		return fmt.Errorf("render PNG: divergence font: %w", err)
+	}
+	defer markerFace.Close()
 	legend := legendRows(face, int(math.Round(float64(width)/scale)))
 	plotLeft := scaled(plotLeft)
 	plotTop := scaled(45 + legend[len(legend)-1].row*24)
 	plotRight, plotBottom := width-scaled(30), height-scaled(55)
+	segmentHeight := 0
+	if len(strengths) > 0 {
+		available := maxInt(0, plotBottom-plotTop-scaled(40))
+		if len(segmentMoves) > 0 && available < scaled(200) {
+			return fmt.Errorf("render PNG: height %d is too small for the strength panels", height)
+		}
+		strokeHeight := minInt(scaled(110), available)
+		if len(segmentMoves) > 0 {
+			segmentHeight = minInt(scaled(90), available-strokeHeight)
+		}
+		plotBottom -= strokeHeight + segmentHeight
+	}
 	if plotBottom-plotTop < 40 {
 		return fmt.Errorf("render PNG: height %d is too small for width %d", height, width)
 	}
@@ -216,6 +239,17 @@ func RenderPNG(w io.Writer, candles []Candle, dimensions ...int) error {
 	}
 	for _, s := range result.Strokes {
 		clippedThickLine(plot, x(s.Start.Index), y(s.Start.Price), x(s.End.Index), y(s.End.Price), chartStroke, false, scaled(1))
+	}
+	strengthTop := plotBottom + scaled(50)
+	if segmentHeight > scaled(8) {
+		scaledChineseText(img, face, plotLeft-scaled(8), strengthTop+segmentHeight/2, "线段", chartMuted, scale)
+		drawStrokeStrengthBars(img, markerFace, segmentMoves, divergenceEndIndices(segmentMoves), x, scale, width, plotLeft, plotRight,
+			strengthTop, strengthTop+segmentHeight-scaled(8))
+	}
+	if len(strengths) > 0 && strengthTop+segmentHeight < height-scaled(4) {
+		scaledChineseText(img, face, plotLeft-scaled(8), (strengthTop+segmentHeight+height-scaled(4))/2, "笔", chartMuted, scale)
+		drawStrokeStrengthBars(img, markerFace, strengths, divergenceEndIndices(strengths), x, scale, width, plotLeft, plotRight,
+			strengthTop+segmentHeight, height-scaled(4))
 	}
 	for _, s := range result.Segments {
 		x0, y0, x1, y1 := x(s.Start.Index), y(s.Start.Price), x(s.End.Index), y(s.End.Price)
@@ -434,7 +468,11 @@ func scaledText(img *image.RGBA, x, y int, s string, col color.Color, scale floa
 }
 
 func chartFont() (font.Face, error) {
-	parsed, err := opentype.Parse(chineseFont)
+	return fontFace(chineseFont)
+}
+
+func fontFace(data []byte) (font.Face, error) {
+	parsed, err := opentype.Parse(data)
 	if err != nil {
 		return nil, err
 	}
@@ -444,6 +482,17 @@ func chartFont() (font.Face, error) {
 func chineseText(img *image.RGBA, face font.Face, x, y int, s string, col color.Color) {
 	d := font.Drawer{Dst: img, Src: image.NewUniform(col), Face: face, Dot: fixed.P(x, y)}
 	d.DrawString(s)
+}
+
+func scaledChineseText(img *image.RGBA, face font.Face, right, centerY int, s string, col color.Color, scale float64) {
+	width := font.MeasureString(face, s).Ceil()
+	src := image.NewRGBA(image.Rect(0, 0, width, 24))
+	chineseText(src, face, 0, 18, s, col)
+	scaledWidth := int(math.Round(float64(width) * scale))
+	scaledHeight := int(math.Round(24 * scale))
+	xdraw.NearestNeighbor.Scale(img,
+		image.Rect(right-scaledWidth, centerY-scaledHeight/2, right, centerY-scaledHeight/2+scaledHeight),
+		src, src.Bounds(), draw.Over, nil)
 }
 
 func line(img *image.RGBA, x0, y0, x1, y1 int, col color.Color) {
@@ -508,4 +557,98 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func drawStrokeStrengthBars(img *image.RGBA, face font.Face, strengths []StrokeStrength, divergedByEndIndex map[int]bool, x func(index int) int, scale float64, width, plotLeft, plotRight, barTop, barBottom int) {
+	if len(strengths) == 0 {
+		return
+	}
+	if barTop >= barBottom {
+		return
+	}
+	type bucket struct {
+		magnitude float64
+		direction Direction
+		label     string
+		diverged  bool
+	}
+	bars := map[int]bucket{}
+	maxMagnitude := 0.0
+	for _, strength := range strengths {
+		xPos := minInt(plotRight, maxInt(plotLeft, x(strength.End.Index)))
+		label := strconv.FormatFloat(strength.Magnitude, 'g', 4, 64)
+		diverged := divergedByEndIndex[strength.End.Index]
+		existing, ok := bars[xPos]
+		if !ok || strength.Magnitude > existing.magnitude {
+			bars[xPos] = bucket{magnitude: strength.Magnitude, direction: strength.Direction, label: label, diverged: diverged}
+		}
+		maxMagnitude = math.Max(maxMagnitude, strength.Magnitude)
+	}
+	if maxMagnitude == 0 || len(bars) == 0 {
+		return
+	}
+	clippedThickLine(img, plotLeft, barBottom, plotRight, barBottom, chartGrid, false, maxInt(1, int(math.Round(scale))))
+	barWidth := maxInt(2, minInt(12, int(math.Round(float64(plotRight-plotLeft)/float64(maxInt(1, len(bars)*3))))))
+	for xPos, bar := range bars {
+		left := maxInt(0, xPos-barWidth/2)
+		right := minInt(width, left+barWidth)
+		if right <= left {
+			continue
+		}
+		ratio := 0.0
+		if maxMagnitude > 0 {
+			ratio = bar.magnitude / maxMagnitude
+		}
+		availableHeight := maxInt(1, barBottom-barTop-int(math.Round(46*scale)))
+		barHeight := int(math.Round((0.3 + 0.7*math.Sqrt(ratio)) * float64(availableHeight)))
+		barHeight = maxInt(1, barHeight)
+		top := barBottom - barHeight
+		col := chartFlat
+		if bar.direction == Up {
+			col = chartUp
+		} else if bar.direction == Down {
+			col = chartDown
+		}
+		draw.Draw(img, image.Rect(left, top, right, barBottom), image.NewUniform(col), image.Point{}, draw.Src)
+		clippedThickLine(img, left, top, right-1, top, chartWhite, false, maxInt(1, int(math.Round(scale))))
+		labelWidth := int(math.Round(float64(len(bar.label)*7) * scale))
+		labelX := minInt(width-labelWidth, maxInt(0, xPos-labelWidth/2))
+		if bar.diverged {
+			markerWidth := font.MeasureString(face, "背驰").Ceil() + 12
+			labelX = minInt(width-labelWidth, xPos+int(math.Round((float64(markerWidth)/2+5)*scale)))
+		}
+		labelY := maxInt(barTop+int(math.Round(10*scale)), top-int(math.Round(2*scale)))
+		scaledText(img, labelX, labelY, bar.label, chartText, scale)
+		if bar.diverged {
+			markerWidth := font.MeasureString(face, "背驰").Ceil() + 12
+			const markerHeight, radius = 24, 6
+			marker := image.NewRGBA(image.Rect(0, 0, markerWidth, markerHeight))
+			shape := vector.NewRasterizer(markerWidth, markerHeight)
+			w, h := float32(markerWidth), float32(markerHeight)
+			shape.MoveTo(radius, 0)
+			shape.LineTo(w-radius, 0)
+			shape.QuadTo(w, 0, w, radius)
+			shape.LineTo(w, h-radius)
+			shape.QuadTo(w, h, w-radius, h)
+			shape.LineTo(radius, h)
+			shape.QuadTo(0, h, 0, h-radius)
+			shape.LineTo(0, radius)
+			shape.QuadTo(0, 0, radius, 0)
+			shape.ClosePath()
+			shape.Draw(marker, marker.Bounds(), image.NewUniform(chartPending), image.Point{})
+			chineseText(marker, face, 6, 18, "背驰", chartWhite)
+			scaledMarkerWidth := int(math.Round(float64(markerWidth) * scale))
+			markerX := minInt(width-scaledMarkerWidth, maxInt(0, xPos-scaledMarkerWidth/2))
+			markerBottom := top - int(math.Round(7*scale))
+			xdraw.NearestNeighbor.Scale(img,
+				image.Rect(markerX, markerBottom-int(math.Round(markerHeight*scale)), markerX+scaledMarkerWidth, markerBottom),
+				marker, marker.Bounds(), draw.Over, nil)
+			arrowTip := top + int(math.Round(scale))
+			arrowBase := markerBottom - 1
+			for y := arrowBase; y <= arrowTip; y++ {
+				halfWidth := int(math.Round(4 * scale * float64(arrowTip-y) / float64(arrowTip-arrowBase)))
+				clippedLine(img, xPos-halfWidth, y, xPos+halfWidth, y, chartPending, false)
+			}
+		}
+	}
 }

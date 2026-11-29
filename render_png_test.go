@@ -146,6 +146,10 @@ func TestDrawPNGWithSegmentsAndCenter(t *testing.T) {
 	if err != nil || len(result.Segments) != 3 || len(result.Centers) != 1 || len(result.StrokeCenters) == 0 {
 		t.Fatalf("invalid chart fixture: %+v, %v", result, err)
 	}
+	var tooSmall bytes.Buffer
+	if err := RenderPNG(&tooSmall, candles, 320, 188); err == nil || tooSmall.Len() != 0 {
+		t.Fatal("expected an error without output when strength panels do not fit")
+	}
 	for _, size := range [][2]int{{1600, 900}, {1200, 600}} {
 		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
 			var buf bytes.Buffer
@@ -156,7 +160,7 @@ func TestDrawPNGWithSegmentsAndCenter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			right, bottom := size[0]-30, size[1]-55
+			right, bottom := size[0]-30, size[1]-55-110-90
 			counts := map[color.RGBA]int{chartUp: 0, chartDown: 0, chartLine: 0, chartStroke: 0, chartBorder: 0, chartStrokeBorder: 0, chartPending: 0}
 			for y := plotTop; y <= bottom; y++ {
 				for x := plotLeft; x <= right; x++ {
@@ -171,6 +175,26 @@ func TestDrawPNGWithSegmentsAndCenter(t *testing.T) {
 					t.Errorf("missing chart element with color %v", c)
 				}
 			}
+			x := func(index int) int {
+				return plotLeft + int(math.Round(float64(index)*float64(right-plotLeft)/float64(len(candles)-1)))
+			}
+			strengthTop := bottom + 50
+			for _, panel := range []struct {
+				name      string
+				index, y  int
+				direction Direction
+			}{
+				{"segment", result.Segments[0].End.Index, strengthTop + 90 - 8 - 1, result.Segments[0].Direction},
+				{"stroke", result.Strokes[0].End.Index, size[1] - 4 - 1, result.Strokes[0].Direction},
+			} {
+				want := chartUp
+				if panel.direction == Down {
+					want = chartDown
+				}
+				if got := color.RGBAModel.Convert(img.At(x(panel.index), panel.y)); got != want {
+					t.Errorf("%s strength bar missing at endpoint: %v", panel.name, got)
+				}
+			}
 			strokeCenter := result.StrokeCenters[0]
 			left := plotLeft + int(float64(strokeCenter.Start.Index)*float64(right-plotLeft)/float64(len(candles)-1))
 			top := plotTop + int(math.Round((12.1-strokeCenter.High)/(12.1-(-0.1))*float64(bottom-plotTop)))
@@ -178,6 +202,36 @@ func TestDrawPNGWithSegmentsAndCenter(t *testing.T) {
 				t.Errorf("stroke center border missing at its expected bounds: %v", got)
 			}
 		})
+	}
+}
+
+func TestDrawStrokeStrengthDivergence(t *testing.T) {
+	face, err := fontFace(divergenceFont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	img := image.NewRGBA(image.Rect(0, 0, 400, 250))
+	draw.Draw(img, img.Bounds(), image.NewUniform(chartWhite), image.Point{}, draw.Src)
+	strengths := []StrokeStrength{{Direction: Up, End: Point{Index: 1}, Magnitude: 10}}
+	drawStrokeStrengthBars(img, face, strengths, map[int]bool{1: true},
+		func(int) int { return 200 }, 1, 400, 90, 370, 150, 246)
+	if img.RGBAAt(200, 245) != chartUp {
+		t.Fatal("strength bar missing at stroke endpoint")
+	}
+	if img.RGBAAt(200, 197) != chartPending {
+		t.Fatal("divergence arrow does not point to the bar")
+	}
+	foundMarker := false
+	for y := 150; y < 246; y++ {
+		for x := 190; x < 245; x++ {
+			if img.RGBAAt(x, y) == chartPending {
+				foundMarker = true
+			}
+		}
+	}
+	if !foundMarker {
+		t.Fatal("divergence label or arrow missing")
 	}
 }
 

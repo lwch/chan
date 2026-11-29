@@ -18,7 +18,8 @@ var parsedChartTemplate = sync.OnceValues(func() (*template.Template, error) {
 })
 
 var chartFontCSS = sync.OnceValue(func() template.CSS {
-	return template.CSS(`@font-face{font-family:ChartChinese;src:url(data:font/ttf;base64,` + base64.StdEncoding.EncodeToString(chineseFont) + `) format("truetype");}`)
+	return template.CSS(`@font-face{font-family:ChartChinese;src:url(data:font/ttf;base64,` + base64.StdEncoding.EncodeToString(chineseFont) + `) format("truetype");}` +
+		`@font-face{font-family:ChartDivergence;src:url(data:font/ttf;base64,` + base64.StdEncoding.EncodeToString(divergenceFont) + `) format("truetype");}`)
 })
 
 type htmlCandle struct {
@@ -31,12 +32,16 @@ type htmlPendingSegment struct {
 }
 
 type htmlChart struct {
-	Candles       []htmlCandle        `json:"candles"`
-	Strokes       []Stroke            `json:"strokes"`
-	Segments      []Segment           `json:"segments"`
-	Centers       []Center            `json:"centers"`
-	StrokeCenters []StrokeCenter      `json:"strokeCenters"`
-	Pending       *htmlPendingSegment `json:"pending"`
+	Candles            []htmlCandle        `json:"candles"`
+	Strokes            []Stroke            `json:"strokes"`
+	StrokeMoves        []StrokeStrength    `json:"strokeStrengths"`
+	Divergences        []StrokeDivergence  `json:"strokeDivergences"`
+	Segments           []Segment           `json:"segments"`
+	SegmentMoves       []StrokeStrength    `json:"segmentStrengths"`
+	SegmentDivergences []SegmentDivergence `json:"segmentDivergences"`
+	Centers            []Center            `json:"centers"`
+	StrokeCenters      []StrokeCenter      `json:"strokeCenters"`
+	Pending            *htmlPendingSegment `json:"pending"`
 }
 
 // RenderHTML writes a self-contained, embeddable interactive chart fragment to w.
@@ -53,13 +58,19 @@ func RenderHTML(w io.Writer, candles []Candle, title string) error {
 	if err != nil {
 		return fmt.Errorf("render HTML: %w", err)
 	}
+	strengths := strokeStrengths(result.Strokes)
+	segmentMoves := segmentStrengths(result.Segments)
 	layout, _, _ := dateAxis(candles)
 	data := htmlChart{
-		Candles:       make([]htmlCandle, len(candles)),
-		Strokes:       result.Strokes,
-		Segments:      result.Segments,
-		Centers:       result.Centers,
-		StrokeCenters: result.StrokeCenters,
+		Candles:            make([]htmlCandle, len(candles)),
+		Strokes:            result.Strokes,
+		StrokeMoves:        strengths,
+		Divergences:        strokeDivergences(strengths),
+		Segments:           result.Segments,
+		SegmentMoves:       segmentMoves,
+		SegmentDivergences: segmentDivergences(segmentMoves),
+		Centers:            result.Centers,
+		StrokeCenters:      result.StrokeCenters,
 	}
 	for i, candle := range candles {
 		if !candle.Date.IsZero() {

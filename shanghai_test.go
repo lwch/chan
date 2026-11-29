@@ -2,10 +2,13 @@ package chanlun
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"image/png"
 	"math"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -67,6 +70,46 @@ func TestShanghaiIndex(t *testing.T) {
 	result, err := Analyze(candles)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		asOf, strokeEnd, segmentEnd       string
+		strokeDivergent, segmentDivergent bool
+	}{
+		{"2024-02-29", "2024-02-28", "2022-04-27", false, false},
+		{"2024-04-30", "2024-04-18", "2024-02-05", true, true},
+		{"2024-05-31", "2024-05-24", "2024-02-05", false, true},
+		{"2026-11-27", "2026-11-26", "2025-04-07", false, false},
+	} {
+		t.Run("last divergence as of "+tt.asOf, func(t *testing.T) {
+			end := 0
+			for end < len(candles) && candles[end].Date.Format("2006-01-02") <= tt.asOf {
+				end++
+			}
+			if end == 0 || candles[end-1].Date.Format("2006-01-02") != tt.asOf {
+				t.Fatalf("missing Shanghai data for %s", tt.asOf)
+			}
+			historical, err := Analyze(candles[:end])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(historical.Strokes) < 3 || len(historical.Segments) < 3 {
+				t.Fatal("expected at least three strokes and segments")
+			}
+			stroke := historical.Strokes[len(historical.Strokes)-1]
+			segment := historical.Segments[len(historical.Segments)-1]
+			if got := candles[stroke.End.Index].Date.Format("2006-01-02"); got != tt.strokeEnd {
+				t.Errorf("last stroke ends on %s, want %s", got, tt.strokeEnd)
+			}
+			if got := candles[segment.End.Index].Date.Format("2006-01-02"); got != tt.segmentEnd {
+				t.Errorf("last segment ends on %s, want %s", got, tt.segmentEnd)
+			}
+			if got := IsLastStrokeDivergent(historical.Strokes); got != tt.strokeDivergent {
+				t.Errorf("last stroke divergence = %v, want %v", got, tt.strokeDivergent)
+			}
+			if got := IsLastSegmentDivergent(historical.Segments); got != tt.segmentDivergent {
+				t.Errorf("last segment divergence = %v, want %v", got, tt.segmentDivergent)
+			}
+		})
 	}
 	if len(result.Strokes) == 0 || len(result.Segments) == 0 || len(result.Centers) == 0 || len(result.StrokeCenters) == 0 {
 		t.Fatal("expected strokes, segments, and both kinds of centers")
@@ -170,8 +213,25 @@ func TestShanghaiIndex(t *testing.T) {
 	if err := RenderPNG(&pngData, candles, 1600, 900); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := png.Decode(&pngData); err != nil {
+	img, err := png.Decode(&pngData)
+	if err != nil {
 		t.Fatalf("decode PNG: %v", err)
+	}
+	segmentMoves := segmentStrengths(result.Segments)
+	divergences := segmentDivergences(segmentMoves)
+	if len(divergences) == 0 {
+		t.Fatal("expected a segment divergence")
+	}
+	maxMagnitude := 0.0
+	for _, strength := range segmentMoves {
+		maxMagnitude = math.Max(maxMagnitude, strength.Magnitude)
+	}
+	segment := segmentMoves[divergences[len(divergences)-1].SegmentIndex]
+	x := plotLeft + int(math.Round(float64(segment.End.Index)*float64(plotRight-plotLeft)/float64(len(candles)-1)))
+	bottom := 900 - 55 - 110 - 90 + 50 + 90 - 8
+	top := bottom - int(math.Round((0.3+0.7*math.Sqrt(segment.Magnitude/maxMagnitude))*float64(82-46)))
+	if got := img.At(x, top+1); got != chartPending {
+		t.Errorf("segment divergence arrow missing at (%d,%d): %v", x, top+1, got)
 	}
 	if err := RenderHTML(&htmlData, candles, "上证指数"); err != nil {
 		t.Fatal(err)
@@ -180,6 +240,70 @@ func TestShanghaiIndex(t *testing.T) {
 		!bytes.Contains(htmlData.Bytes(), []byte(candles[len(candles)-1].Date.Format("2006-01-02"))) {
 		t.Error("HTML does not contain the full date range")
 	}
+	if browser := os.Getenv("CHAN_CHROMIUM"); browser != "" {
+		testShanghaiSegmentDivergenceHTML(t, browser, htmlData.String())
+	}
 	t.Logf("%d candles, %d strokes, %d segments, %d stroke centers, %d segment centers",
 		len(candles), len(result.Strokes), len(result.Segments), len(result.StrokeCenters), len(result.Centers))
+}
+
+func testShanghaiSegmentDivergenceHTML(t *testing.T, browser, chart string) {
+	t.Helper()
+	const setup = `<script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.marks = []; window.bars = []; window.arrows = [];
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if (text === "背驰") window.marks.push({x, y});
+  return fillText.call(this, text, x, y, ...args);
+};
+const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+CanvasRenderingContext2D.prototype.fillRect = function(x, y, w, h) {
+  if (this.fillStyle === "#cd2b2b" || this.fillStyle === "#008b58") window.bars.push({x, y, w, h});
+  return fillRect.call(this, x, y, w, h);
+};
+const lineTo = CanvasRenderingContext2D.prototype.lineTo;
+CanvasRenderingContext2D.prototype.lineTo = function(x, y) {
+  if (this.fillStyle === "#8c32b4") window.arrows.push({x, y});
+  return lineTo.call(this, x, y);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  const root = document.querySelector(".chanlun-chart"), canvas = root.querySelector("canvas");
+  const data = JSON.parse(root.querySelector("script").textContent.match(/const data = (.*?);/)[1]);
+  const start = root.querySelector('[data-role="date-start"]').value;
+  const first = data.candles.findIndex(c => c.date.startsWith(start));
+  const count = data.candles.length - first;
+  const height = canvas.clientHeight;
+  const area = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
+  const segmentBottom = height - 38 - 2 * area + 24 + area - 8;
+  const visible = data.segmentDivergences.filter(d => d.End.Index >= first);
+  const found = visible.some(d => {
+    const x = Math.round(90 + (d.End.Index - first) * (canvas.clientWidth - 18 - 90) / (count - 1));
+    return window.bars.some(bar => x === bar.x + Math.floor(bar.w / 2) &&
+      Math.abs(bar.y + bar.h - segmentBottom) < 0.1 &&
+      window.marks.some(mark => Math.abs(mark.x - x) < 0.1 && Math.abs(mark.y - (bar.y - 17)) < 0.1) &&
+      window.arrows.some(arrow => Math.abs(arrow.x - x) < 0.1 && Math.abs(arrow.y - (bar.y + 1)) < 0.1));
+  });
+  document.body.dataset.segmentDivergenceTest = found ? "ok" : "missing";
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8">` + setup + `</head><body>` + chart + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shanghai.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(dom, []byte(`data-segment-divergence-test="ok"`)) {
+		t.Fatal("segment divergence marker missing from HTML chart")
+	}
 }
