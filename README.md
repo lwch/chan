@@ -85,6 +85,7 @@ func main() {
 同一页面需要多个图表时，创建 `chanlun.NewHTMLPage()`，逐个调用
 `AddChart(candles, title)` 添加数据，最后调用 `page.RenderHTML(w)`；
 各图表仍各自包含行情和分析数据，公共样式、脚本和字体只输出一次。
+图表支持拖动平移；macOS 触控板左右滑动也可平移，垂直滚动用于缩放。
 宿主页面应使用 UTF-8，
 并确保片段中的脚本会执行（直接通过 `innerHTML` 插入不会执行脚本）。
 标题为空字符串时不显示标题；

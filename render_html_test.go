@@ -859,16 +859,22 @@ window.addEventListener("load", () => {
     themeLabel.click();
     check(!themeSwitch.checked && background() === "255,255,255,255" &&
       window.axisColor === "#2d323a" && range().includes("16–85 / 100"), "light theme restore failed");
-    for (const [deltaX, options] of [
-      [1, {deltaMode: WheelEvent.DOM_DELTA_PAGE}],
-      [-1, {deltaMode: WheelEvent.DOM_DELTA_PAGE}],
-      [200, {deltaY: 100}],
-      [0, {deltaY: 100, shiftKey: true}],
-      [100, {deltaY: 200, shiftKey: true}],
-    ]) {
-      horizontalWheel(deltaX, options);
-      check(range().includes("16–85 / 100"), "horizontal or Shift wheel changed range: " + range());
-    }
+    horizontalWheel(20);
+    check(range().includes("18–87 / 100"), "horizontal wheel did not pan forward: " + range());
+    horizontalWheel(-20);
+    check(range().includes("16–85 / 100"), "reverse horizontal wheel did not restore range: " + range());
+    for (let i = 0; i < 10; i++) horizontalWheel(1);
+    check(range().includes("17–86 / 100"), "small horizontal deltas did not accumulate: " + range());
+    horizontalWheel(-10);
+    check(range().includes("16–85 / 100"), "horizontal wheel did not pan back: " + range());
+    horizontalWheel(200, {deltaY: 100});
+    check(visibleCount() === 70 && !range().includes("16–85 / 100"),
+      "horizontal-dominant wheel did not pan: " + range());
+    element("reset").click();
+    element("zoom-in").click();
+    horizontalWheel(0, {deltaY: 100, shiftKey: true});
+    horizontalWheel(100, {deltaY: 200, shiftKey: true});
+    check(range().includes("16–85 / 100"), "Shift wheel changed range: " + range());
     autoAxes();
     element("reset").click();
     verticalWheel(-100, {deltaX: 20});
