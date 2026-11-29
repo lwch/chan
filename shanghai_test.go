@@ -271,7 +271,7 @@ CanvasRenderingContext2D.prototype.lineTo = function(x, y) {
 	const check = `<script>
 window.addEventListener("load", () => {
   const root = document.querySelector(".chanlun-chart"), canvas = root.querySelector("canvas");
-  const data = JSON.parse(root.querySelector("script").textContent.match(/const data = (.*?);/)[1]);
+  const data = JSON.parse(root.querySelector('[data-role="chart-data"]').textContent);
   const start = root.querySelector('[data-role="date-start"]').value;
   const first = data.candles.findIndex(c => c.date.startsWith(start));
   const count = data.candles.length - first;

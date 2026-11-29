@@ -44,6 +44,66 @@ type htmlChart struct {
 	Pending            []htmlPendingSegment `json:"pending"`
 }
 
+type htmlPageChart struct {
+	Data  template.JS
+	Title string
+}
+
+// HTMLPage renders multiple charts with their shared styles, scripts, and fonts included once.
+type HTMLPage struct {
+	charts []htmlPageChart
+}
+
+// NewHTMLPage creates an empty page for one or more interactive charts.
+func NewHTMLPage() *HTMLPage {
+	return &HTMLPage{}
+}
+
+// AddChart analyzes candles and adds their data to the page.
+func (p *HTMLPage) AddChart(candles []Candle, title string) error {
+	if p == nil {
+		return fmt.Errorf("add HTML chart: nil page")
+	}
+	chart, err := buildHTMLPageChart(candles, title)
+	if err != nil {
+		return err
+	}
+	p.charts = append(p.charts, chart)
+	return nil
+}
+
+// RenderHTML writes an embeddable fragment containing all charts and shared assets once.
+func (p *HTMLPage) RenderHTML(w io.Writer) error {
+	if p == nil {
+		return fmt.Errorf("render HTML page: nil page")
+	}
+	return renderHTMLCharts(w, p.charts, "render HTML page")
+}
+
+func renderHTMLCharts(w io.Writer, charts []htmlPageChart, operation string) error {
+	if w == nil {
+		return fmt.Errorf("%s: nil writer", operation)
+	}
+	if len(charts) == 0 {
+		return fmt.Errorf("%s: no charts", operation)
+	}
+	tmpl, err := parsedChartTemplate()
+	if err != nil {
+		return fmt.Errorf("%s: parse template: %w", operation, err)
+	}
+	page := struct {
+		Charts  []htmlPageChart
+		FontCSS template.CSS
+	}{
+		Charts:  charts,
+		FontCSS: chartFontCSS(),
+	}
+	if err := tmpl.Execute(w, page); err != nil {
+		return fmt.Errorf("%s: write: %w", operation, err)
+	}
+	return nil
+}
+
 // RenderHTML writes a self-contained, embeddable interactive chart fragment to w.
 // The chart supports zooming, panning, and inspecting individual candles.
 // An empty title omits the heading.
@@ -51,12 +111,20 @@ func RenderHTML(w io.Writer, candles []Candle, title string) error {
 	if w == nil {
 		return fmt.Errorf("render HTML: nil writer")
 	}
+	chart, err := buildHTMLPageChart(candles, title)
+	if err != nil {
+		return err
+	}
+	return renderHTMLCharts(w, []htmlPageChart{chart}, "render HTML")
+}
+
+func buildHTMLPageChart(candles []Candle, title string) (htmlPageChart, error) {
 	if len(candles) == 0 {
-		return fmt.Errorf("render HTML: no candles")
+		return htmlPageChart{}, fmt.Errorf("render HTML: no candles")
 	}
 	result, err := Analyze(candles)
 	if err != nil {
-		return fmt.Errorf("render HTML: %w", err)
+		return htmlPageChart{}, fmt.Errorf("render HTML: %w", err)
 	}
 	strengths := strokeStrengths(result.Strokes)
 	segmentMoves := segmentStrengths(result.Segments)
@@ -86,24 +154,8 @@ func RenderHTML(w io.Writer, candles []Candle, title string) error {
 	}
 	encoded, err := json.Marshal(data)
 	if err != nil {
-		return fmt.Errorf("render HTML: encode data: %w", err)
-	}
-	tmpl, err := parsedChartTemplate()
-	if err != nil {
-		return fmt.Errorf("render HTML: parse template: %w", err)
+		return htmlPageChart{}, fmt.Errorf("render HTML: encode data: %w", err)
 	}
 	// json.Marshal escapes HTML-sensitive characters before embedding in script.
-	page := struct {
-		Data    template.JS
-		FontCSS template.CSS
-		Title   string
-	}{
-		Data:    template.JS(encoded),
-		FontCSS: chartFontCSS(),
-		Title:   title,
-	}
-	if err := tmpl.Execute(w, page); err != nil {
-		return fmt.Errorf("render HTML: write: %w", err)
-	}
-	return nil
+	return htmlPageChart{Data: template.JS(encoded), Title: title}, nil
 }

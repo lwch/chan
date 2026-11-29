@@ -2,7 +2,6 @@ package chanlun
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -10,7 +9,6 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -516,21 +514,7 @@ func TestRenderPendingSplit(t *testing.T) {
 	if err := RenderHTML(&html, candles, ""); err != nil {
 		t.Fatal(err)
 	}
-	const prefix = "const data = "
-	text := html.String()
-	start := strings.Index(text, prefix)
-	if start < 0 {
-		t.Fatal("missing chart data")
-	}
-	text = text[start+len(prefix):]
-	end := strings.Index(text, ";\n")
-	if end < 0 {
-		t.Fatal("missing chart data terminator")
-	}
-	var data htmlChart
-	if err := json.Unmarshal([]byte(text[:end]), &data); err != nil {
-		t.Fatal(err)
-	}
+	data := parseHTMLChartData(t, html.String(), 0)
 	if len(data.Pending) != 2 || data.Pending[0].Start.Price != 1245.83-0.1 ||
 		data.Pending[0].End.Price != 1910+0.1 || data.Pending[1].Start != data.Pending[0].End ||
 		data.Pending[1].End.Price != 1151.01-0.1 {

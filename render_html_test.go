@@ -40,6 +40,21 @@ func htmlTestCandles() []Candle {
 	return candles
 }
 
+var chartDataScript = regexp.MustCompile(`(?s)<script type="application/json" data-role="chart-data"[^>]*>(.*?)</script>`)
+
+func parseHTMLChartData(t *testing.T, source string, index int) htmlChart {
+	t.Helper()
+	matches := chartDataScript.FindAllStringSubmatch(source, -1)
+	if index < 0 || index >= len(matches) {
+		t.Fatalf("chart data block %d missing", index)
+	}
+	var data htmlChart
+	if err := json.Unmarshal([]byte(matches[index][1]), &data); err != nil {
+		t.Fatalf("invalid chart data: %v", err)
+	}
+	return data
+}
+
 func TestRenderHTMLData(t *testing.T) {
 	candles := htmlTestCandles()
 	result, err := Analyze(candles)
@@ -54,7 +69,7 @@ func TestRenderHTMLData(t *testing.T) {
 	if regexp.MustCompile(`(?i)(<!doctype|</?(html|head|body|title|meta)[\s/>])`).MatchString(html) {
 		t.Fatal("HTML fragment must not contain document-level tags")
 	}
-	if !strings.Contains(html, `<h2 data-role="title">标题 &lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;</h2>`) {
+	if !strings.Contains(html, `data-title="标题 &lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;"`) {
 		t.Fatal("title missing or not HTML-escaped")
 	}
 	if strings.Contains(html, `data-role="range"`) {
@@ -77,20 +92,7 @@ func TestRenderHTMLData(t *testing.T) {
 		strings.Contains(html, `<script src=`) {
 		t.Fatal("HTML must contain a usable embedded font and no external script")
 	}
-	const prefix = "const data = "
-	start := strings.Index(html, prefix)
-	if start < 0 {
-		t.Fatal("chart data missing from HTML")
-	}
-	rest := html[start+len(prefix):]
-	end := strings.Index(rest, ";\n")
-	if end < 0 {
-		t.Fatal("chart data terminator missing")
-	}
-	var data htmlChart
-	if err := json.Unmarshal([]byte(rest[:end]), &data); err != nil {
-		t.Fatalf("invalid chart data: %v", err)
-	}
+	data := parseHTMLChartData(t, html, 0)
 	if len(data.Candles) != len(candles) || data.Candles[0].Date != "2024-01-01" ||
 		data.Candles[0].Open != candles[0].Open || data.Candles[0].High != candles[0].High ||
 		data.Candles[0].Low != candles[0].Low || data.Candles[0].Close != candles[0].Close {
@@ -112,6 +114,48 @@ func TestRenderHTMLData(t *testing.T) {
 	}
 }
 
+func TestHTMLPageSharesAssets(t *testing.T) {
+	candles := htmlTestCandles()
+	page := NewHTMLPage()
+	for _, title := range []string{"第一个图表", "第二个图表"} {
+		if err := page.AddChart(candles, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var output bytes.Buffer
+	if err := page.RenderHTML(&output); err != nil {
+		t.Fatal(err)
+	}
+	rendered := output.String()
+	if strings.Count(rendered, "<style>") != 1 ||
+		strings.Count(rendered, `<template data-role="chart-template">`) != 1 ||
+		strings.Count(rendered, `<div class="panel">`) != 1 ||
+		strings.Count(rendered, `"use strict";`) != 1 ||
+		strings.Count(rendered, `@font-face{font-family:ChartChinese;`) != 1 ||
+		strings.Count(rendered, `@font-face{font-family:ChartDivergence;`) != 1 ||
+		len(chartDataScript.FindAllStringSubmatch(rendered, -1)) != 2 {
+		t.Fatal("page should emit shared assets once and one data block per chart")
+	}
+	for i, title := range []string{"第一个图表", "第二个图表"} {
+		data := parseHTMLChartData(t, rendered, i)
+		if len(data.Candles) != len(candles) ||
+			!strings.Contains(rendered, `data-title="`+title+`"`) {
+			t.Fatalf("chart %d missing title or data", i)
+		}
+	}
+	var first, second bytes.Buffer
+	if err := RenderHTML(&first, candles, "第一个图表"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenderHTML(&second, candles, "第二个图表"); err != nil {
+		t.Fatal(err)
+	}
+	if output.Len() >= first.Len()+second.Len() {
+		t.Fatalf("page did not reduce repeated HTML: page %d, separate charts %d",
+			output.Len(), first.Len()+second.Len())
+	}
+}
+
 func TestRenderHTMLErrors(t *testing.T) {
 	candles := []Candle{{Open: 1, High: 2, Low: 0, Close: 1}}
 	if err := RenderHTML(nil, candles, "标题"); err == nil {
@@ -130,8 +174,11 @@ func TestRenderHTMLErrors(t *testing.T) {
 	if err := RenderHTML(&output, candles, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(output.String(), `<h2 data-role="title">`) {
-		t.Fatal("empty title must not create a heading")
+	if !strings.Contains(output.String(), `data-title="">`) {
+		t.Fatal("empty title must remain empty")
+	}
+	if err := NewHTMLPage().RenderHTML(&output); err == nil {
+		t.Fatal("expected empty HTML page error")
 	}
 }
 
@@ -192,7 +239,7 @@ window.addEventListener("load", () => {
       Math.abs(mark.y - (rect.y - 17)) < 0.1 &&
       window.lines.some(line => Math.abs(line.x - mark.x) < 0.1 && Math.abs(line.y - (rect.y + 1)) < 0.1)));
   const root = document.querySelector(".chanlun-chart"), canvas = root.querySelector("canvas");
-  const data = JSON.parse(root.querySelector("script").textContent.match(/const data = (.*?);/)[1]);
+  const data = JSON.parse(root.querySelector('[data-role="chart-data"]').textContent);
   const segmentPanel = window.panels.find(panel => panel.text === "线段");
   const strokePanel = window.panels.find(panel => panel.text === "笔");
   const segmentsShown = segmentPanel && strokePanel && segmentPanel.y < strokePanel.y &&
@@ -354,6 +401,16 @@ func TestRenderHTMLBoxSelection(t *testing.T) {
 	if err := RenderHTML(&strokeOutput, strokeCandles, "笔"); err != nil {
 		t.Fatal(err)
 	}
+	page := NewHTMLPage()
+	for _, title := range []string{"页面图表一", "页面图表二"} {
+		if err := page.AddChart(candles, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pageOutput bytes.Buffer
+	if err := page.RenderHTML(&pageOutput); err != nil {
+		t.Fatal(err)
+	}
 	undated := make([]Candle, 40)
 	for i := range undated {
 		undated[i] = Candle{Open: 10, High: 11, Low: 9, Close: 10}
@@ -428,7 +485,7 @@ window.addEventListener("load", () => {
   try {
     const check = (condition, message) => { if (!condition) throw new Error(message); };
     const roots = document.querySelectorAll(".chanlun-chart");
-    check(roots.length === 12, "expected twelve charts");
+    check(roots.length === 14, "expected fourteen charts");
     check(roots[0].querySelector('[data-role="title"]').textContent === "测试标题", "title missing");
     check(getComputedStyle(roots[0].querySelector(".panel")).borderTopWidth === "0px" &&
       getComputedStyle(roots[0]).backgroundColor === "rgba(0, 0, 0, 0)", "chart has an outer frame");
@@ -443,6 +500,16 @@ window.addEventListener("load", () => {
     check(getComputedStyle(document.getElementById("outside")).cursor === "default", "host button style changed");
     check(getComputedStyle(document.body).backgroundColor === "rgb(1, 2, 3)", "host body style changed");
     check(range(roots[1]).includes("1–100 / 100"), "second chart did not render");
+    const pageRoot = roots[12].closest(".chanlun-page");
+    check(pageRoot === roots[13].closest(".chanlun-page") &&
+      pageRoot.querySelectorAll("style").length === 1 &&
+      pageRoot.querySelectorAll('script:not([type="application/json"])').length === 1 &&
+      range(roots[12]).includes("1–100 / 100") && range(roots[13]).includes("1–100 / 100"),
+      "HTMLPage did not initialize both charts with shared assets");
+    roots[12].querySelector('[data-role="zoom-in"]').click();
+    check(range(roots[12]).includes("16–85 / 100") && range(roots[13]).includes("1–100 / 100"),
+      "HTMLPage chart instances are not independent");
+    roots[12].querySelector('[data-role="reset"]').click();
     other("zoom-in").click();
     check(range(roots[1]).includes("16–85 / 100") &&
       range().includes("1–100 / 100"), "chart instances are not independent");
@@ -450,7 +517,7 @@ window.addEventListener("load", () => {
     const strokeRoot = roots[2];
     const strokeElement = role => strokeRoot.querySelector('[data-role="' + role + '"]');
     const strokeSwitch = strokeElement("strokes"), strokeCanvas = strokeElement("chart");
-    const strokeData = JSON.parse(strokeRoot.querySelector("script").textContent.match(/const data = (.*?);/)[1]);
+    const strokeData = JSON.parse(strokeRoot.querySelector('[data-role="chart-data"]').textContent);
     const countStrokeColor = color => window.strokeStyles.get(strokeCanvas).get(color) || 0;
     check(strokeData.strokes.length > 0 && strokeSwitch.checked && !strokeElement("stroke-legend").hidden &&
       countStrokeColor("#617d93") === strokeData.strokes.length, "strokes should be shown initially");
@@ -847,7 +914,7 @@ window.addEventListener("load", () => {
     check(tradingTicks[0] === "2024-02-29" && tradingTicks[tradingTicks.length - 1] === "2024-03-29",
       "trading-day range did not cover a calendar month: " + tradingTicks);
     const short = roots[6];
-    check(!short.querySelector('[data-role="title"]') &&
+    check(short.querySelector('[data-role="title"]').hidden &&
       Math.abs(short.querySelector('[data-role="date-toggle"]').getBoundingClientRect().right - headingRight(short)) < 1,
       "date range should remain right-aligned without a title");
     for (let i = 0; i < 10; i++) short.querySelector('[data-role="zoom-in"]').click();
@@ -915,7 +982,8 @@ window.addEventListener("load", () => {
 });
 </script>`
 	html := `<!doctype html><html><head><meta charset="utf-8"><style>body{background:rgb(1,2,3)} button{cursor:default}</style></head><body>` +
-		`<button id="outside">outside</button>` + setup + output.String() + output.String() + strokeOutput.String() + extraOutput.String() + check + `</body></html>`
+		`<button id="outside">outside</button>` + setup + output.String() + output.String() + strokeOutput.String() + extraOutput.String() +
+		pageOutput.String() + check + `</body></html>`
 	dir := t.TempDir()
 	path := filepath.Join(dir, "chart.html")
 	if err := os.WriteFile(path, []byte(html), 0600); err != nil {

@@ -1,4 +1,4 @@
-<div class="chanlun-chart" lang="zh-CN">
+<div class="chanlun-page">
 <style>
 {{.FontCSS}}
 .chanlun-chart {
@@ -72,10 +72,12 @@
 .chanlun-chart [data-role="detail"] { min-height: 22px; margin: 12px 0 0; padding: 10px 14px; border-radius: 8px; background: var(--chart-surface); font-variant-numeric: tabular-nums; }
 .chanlun-chart .hint { color: var(--chart-muted); margin: 10px 0 0; font-size: 12px; }
 </style>
+<template data-role="chart-template">
+<div class="chanlun-chart" lang="zh-CN">
 <div class="chart-container">
 <div class="panel">
   <div class="heading">
-    {{if .Title}}<h2 data-role="title">{{.Title}}</h2>{{end}}
+    <h2 data-role="title" hidden></h2>
     <div class="date-range">
       <button data-role="date-toggle" type="button" aria-label="日期范围" aria-expanded="false">
         <span data-role="date-summary">日期范围</span>
@@ -138,15 +140,21 @@
   </div>
   <p data-role="detail" aria-live="polite">将鼠标移到图表上查看 K 线数据。</p>
   <p class="hint">拖动框选放大，Shift+拖动平移；滚轮 ←→ 平移、↑↓ 缩放，重置恢复全部。</p>
-  <noscript>查看交互图表需要启用 JavaScript。</noscript>
+</div>
+<script type="application/json" data-role="chart-data-template"></script>
 </div>
 </div>
+</template>
+{{range .Charts}}
+<script type="application/json" data-role="chart-data" data-title="{{.Title}}">{{.Data}}</script>
+{{end}}
+<noscript>查看交互图表需要启用 JavaScript。</noscript>
 <script>
 "use strict";
 (() => {
-  const root = document.currentScript.parentElement;
+function initializeChart(root) {
   const element = role => root.querySelector(`[data-role="${role}"]`);
-  const data = {{.Data}};
+  const data = JSON.parse(element("chart-data").textContent);
   const candles = data.candles;
   const strokeStrengths = data.strokeStrengths || [];
   const segmentStrengths = data.segmentStrengths || [];
@@ -768,6 +776,21 @@
     dates.findIndex(date => date >= addMonths(dates[dates.length - 1], -36)) :
     0;
   setWindow(first, candles.length - first, 1);
+}
+const page = document.currentScript.parentElement;
+const chartTemplate = page.querySelector('[data-role="chart-template"]');
+for (const payload of page.querySelectorAll('script[data-role="chart-data"]')) {
+  const root = chartTemplate.content.firstElementChild.cloneNode(true);
+  const title = root.querySelector('[data-role="title"]');
+  title.textContent = payload.dataset.title;
+  title.hidden = !payload.dataset.title;
+  const data = root.querySelector('[data-role="chart-data-template"]');
+  data.dataset.role = "chart-data";
+  data.textContent = payload.textContent;
+  payload.before(root);
+  initializeChart(root);
+  payload.remove();
+}
 })();
 </script>
 </div>
