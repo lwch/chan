@@ -139,7 +139,7 @@
     <div data-role="tooltip" aria-hidden="true" hidden></div>
   </div>
   <p data-role="detail" aria-live="polite">将鼠标移到图表上查看 K 线数据。</p>
-  <p class="hint">拖动平移；2 指或滚轮 ↑↓ 缩放，重置恢复全部。</p>
+  <p class="hint">按图查看数据，拖动平移；2 指或滚轮 ↑↓ 缩放，重置恢复全部。</p>
 </div>
 <script type="application/json" data-role="chart-data-template"></script>
 </div>
@@ -651,9 +651,9 @@ function initializeChart(root) {
     wheelZoomCount = null;
     clearHover();
     state.drag = {
-      pointerId: event.pointerId, pointerType: event.pointerType, x: event.clientX,
+      pointerId: event.pointerId, pointerType: event.pointerType, x: event.clientX, y: event.clientY,
       currentX: event.clientX, currentY: event.clientY,
-      first: state.first, count: state.end - state.first
+      first: state.first, count: state.end - state.first, moved: false
     };
     schedule();
     canvas.setPointerCapture(event.pointerId);
@@ -688,12 +688,19 @@ function initializeChart(root) {
       if (event.pointerId !== drag.pointerId) return;
       drag.currentX = event.clientX;
       drag.currentY = event.clientY;
+      if (drag.pointerType === "touch" && !drag.moved) {
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 5) return;
+        drag.moved = true;
+      }
       const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (plot.right - plot.left));
       const first = clamp(drag.first - delta, 0, candles.length - drag.count);
       if (first !== state.first) setWindow(first, drag.count, 0.5, false);
       return;
     }
     if (event.pointerType === "touch") return;
+    showCandle(event);
+  });
+  function showCandle(event) {
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
     if (x < plot.left || x > plot.right || y < plot.top || y > plot.bottom) {
@@ -715,7 +722,7 @@ function initializeChart(root) {
       tooltip.style.top = chart.scrollTop + clamp(top, 0, Math.max(0, chart.clientHeight - tooltip.offsetHeight)) + "px";
     }
     schedule();
-  });
+  }
   canvas.addEventListener("pointerup", event => {
     if (!state.drag) return;
     const drag = state.drag;
@@ -724,14 +731,19 @@ function initializeChart(root) {
         { pointerId: drag.pinch.pointerId, x: drag.pinch.x, y: drag.pinch.y } :
         { pointerId: drag.pointerId, x: drag.currentX, y: drag.currentY };
       state.drag = {
-        pointerId: remaining.pointerId, pointerType: "touch", x: remaining.x,
+        pointerId: remaining.pointerId, pointerType: "touch", x: remaining.x, y: remaining.y,
         currentX: remaining.x, currentY: remaining.y,
-        first: state.first, count: state.end - state.first
+        first: state.first, count: state.end - state.first, moved: true
       };
       return;
     }
     if (event.pointerId !== drag.pointerId) return;
     state.drag = null;
+    if (drag.pointerType === "touch" && !drag.moved &&
+        Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 5) {
+      showCandle(event);
+      return;
+    }
     schedule();
   });
   const cancelDrag = event => {
@@ -740,8 +752,8 @@ function initializeChart(root) {
   };
   canvas.addEventListener("pointercancel", cancelDrag);
   canvas.addEventListener("lostpointercapture", cancelDrag);
-  canvas.addEventListener("pointerleave", () => {
-    if (!state.drag) {
+  canvas.addEventListener("pointerleave", event => {
+    if (!state.drag && event.pointerType !== "touch") {
       clearHover();
       schedule();
     }

@@ -884,6 +884,37 @@ window.addEventListener("load", () => {
       canvas.dispatchEvent(new PointerEvent(kind, {pointerId: id, pointerType: "touch", button: 0,
         clientX: rect().left + px, clientY: rect().top + py, bubbles: true}));
     };
+    touch("pointerdown", 11, touchX(0.5), y(0.5));
+    touch("pointermove", 11, touchX(0.5) + 1, y(0.5) + 1);
+    check(range().includes("1–100 / 100"), "small touch movement panned the chart");
+    touch("pointerup", 11, touchX(0.5), y(0.5));
+    touch("pointerleave", 11, touchX(0.5), y(0.5));
+    check(!element("tooltip").hidden && element("tooltip").textContent.includes("2024-02-20") &&
+      element("detail").textContent === "2024-02-20 开 80 高 150 低 50 收 120" &&
+      other("tooltip").hidden, "tap did not show candle details or affected another chart");
+    touch("pointerdown", 11, touchX(0.25), y(0.5));
+    touch("pointerup", 11, touchX(0.25), y(0.5));
+    check(element("tooltip").textContent.includes("2024-01-26") &&
+      element("detail").textContent.includes("开 55"), "second tap did not update candle details");
+    touch("pointerdown", 11, touchX(0.25), y(0.5));
+    touch("pointermove", 11, touchX(0.4), y(0.5));
+    touch("pointerup", 11, touchX(0.4), y(0.5));
+    check(element("tooltip").hidden, "drag incorrectly displayed candle details");
+    touch("pointerdown", 11, touchX(0.5), y(0.5));
+    touch("pointercancel", 11, touchX(0.5), y(0.5));
+    check(element("tooltip").hidden, "cancelled tap displayed candle details");
+    applyDates("2024-01-26", "2024-03-15");
+    touch("pointerdown", 11, touchX(0), y(0.5));
+    touch("pointermove", 11, touchX(0) + 2, y(0.5));
+    touch("pointerup", 11, touchX(0), y(0.5));
+    check(range().includes("26–75 / 100") && element("tooltip").textContent.includes("2024-01-26"),
+      "tap on zoomed chart selected the wrong candle or moved the chart");
+    touch("pointerdown", 11, touchX(0.3), y(0.5));
+    touch("pointerdown", 12, touchX(0.5), y(0.5));
+    touch("pointerup", 11, touchX(0.3), y(0.5));
+    touch("pointerup", 12, touchX(0.5), y(0.5));
+    check(element("tooltip").hidden, "two-finger gesture incorrectly displayed candle details");
+    element("reset").click();
     touch("pointerdown", 11, touchX(0.2), y(0.5));
     touch("pointerdown", 12, touchX(0.4), y(0.5));
     touch("pointermove", 11, touchX(0.1), y(0.5));
@@ -911,6 +942,7 @@ window.addEventListener("load", () => {
     touch("pointermove", 11, touchX(0.4), y(0.5));
     check(range().includes("16–65 / 100"), "first finger did not resume panning: " + range());
     touch("pointerup", 11, touchX(0.4), y(0.5));
+    check(element("tooltip").hidden, "pinch incorrectly displayed candle details");
     element("reset").click();
     touch("pointerdown", 11, touchX(0.5), y(0.3));
     touch("pointerdown", 12, touchX(0.5), y(0.7));
