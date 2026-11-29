@@ -35,20 +35,21 @@ const (
 )
 
 var (
-	chartWhite        = color.RGBA{255, 255, 255, 255}
-	chartGrid         = color.RGBA{233, 237, 243, 255}
-	chartText         = color.RGBA{45, 50, 58, 255}
-	chartMuted        = color.RGBA{101, 112, 124, 255}
-	chartUp           = color.RGBA{205, 43, 43, 255}
-	chartDown         = color.RGBA{0, 139, 88, 255}
-	chartFlat         = color.RGBA{100, 105, 110, 255}
-	chartLine         = color.RGBA{35, 91, 210, 255}
-	chartStroke       = color.RGBA{97, 125, 147, 255}
-	chartPending      = color.RGBA{140, 50, 180, 255}
-	chartCenter       = color.NRGBA{255, 189, 30, 38}
-	chartBorder       = color.RGBA{202, 139, 0, 255}
-	chartStrokeCenter = color.NRGBA{55, 170, 205, 36}
-	chartStrokeBorder = color.RGBA{0, 135, 165, 255}
+	chartWhite         = color.RGBA{255, 255, 255, 255}
+	chartGrid          = color.RGBA{233, 237, 243, 255}
+	chartText          = color.RGBA{45, 50, 58, 255}
+	chartMuted         = color.RGBA{101, 112, 124, 255}
+	chartUp            = color.RGBA{205, 43, 43, 255}
+	chartDown          = color.RGBA{0, 139, 88, 255}
+	chartFlat          = color.RGBA{100, 105, 110, 255}
+	chartLine          = color.RGBA{35, 91, 210, 255}
+	chartStroke        = color.RGBA{97, 125, 147, 255}
+	chartPending       = color.RGBA{140, 50, 180, 255}
+	chartPendingStroke = color.RGBA{214, 95, 0, 255}
+	chartCenter        = color.NRGBA{255, 189, 30, 38}
+	chartBorder        = color.RGBA{202, 139, 0, 255}
+	chartStrokeCenter  = color.NRGBA{55, 170, 205, 36}
+	chartStrokeBorder  = color.RGBA{0, 135, 165, 255}
 )
 
 // RenderPNG calculates the structures and writes a PNG candlestick chart to w.
@@ -60,8 +61,8 @@ var (
 // for the plot after its margins.
 // The horizontal axis shows candle dates when available, otherwise zero-based
 // indexes. Consecutive candles sharing a pixel column are combined for display
-// only. An unfinished segment is shown as a provisional dashed line and is
-// not included in Result.Segments. The chart shows strokes and all input candles.
+// only. Unfinished stroke extensions and segments are shown as provisional
+// dashed lines and are not included in the analysis result.
 func RenderPNG(w io.Writer, candles []Candle, dimensions ...int) error {
 	if w == nil {
 		return fmt.Errorf("render PNG: nil writer")
@@ -244,6 +245,9 @@ func RenderPNG(w io.Writer, candles []Candle, dimensions ...int) error {
 	for _, s := range result.Strokes {
 		clippedThickLine(plot, x(s.Start.Index), y(s.Start.Price), x(s.End.Index), y(s.End.Price), chartStroke, false, scaled(1))
 	}
+	if start, end, ok := pendingStroke(candles, result.Strokes); ok {
+		clippedThickLine(plot, x(start.Index), y(start.Price), x(end.Index), y(end.Price), chartPendingStroke, true, scaled(1))
+	}
 	strengthTop := plotBottom + scaled(50)
 	if segmentHeight > scaled(8) {
 		scaledChineseText(img, face, plotLeft-scaled(8), strengthTop+segmentHeight/2, "线段", chartMuted, scale)
@@ -292,23 +296,27 @@ type legendItem struct {
 
 func legendRows(face font.Face, width int) []legendItem {
 	items := []legendItem{
-		{offset: 0, label: "上涨", color: chartUp, kind: "box"},
-		{offset: 70, label: "下跌", color: chartDown, kind: "box"},
-		{offset: 140, label: "笔", color: chartStroke, kind: "line"},
-		{offset: 205, label: "线段", color: chartLine, kind: "line"},
-		{offset: 280, label: "线段中枢", color: chartBorder, kind: "box"},
-		{offset: 395, label: "笔中枢", color: chartStrokeBorder, kind: "box"},
-		{offset: 500, label: "未确认线段", color: chartPending, kind: "dashed"},
+		{label: "上涨", color: chartUp, kind: "box"},
+		{label: "下跌", color: chartDown, kind: "box"},
+		{label: "笔", color: chartStroke, kind: "line"},
+		{label: "线段", color: chartLine, kind: "line"},
+		{label: "线段中枢", color: chartBorder, kind: "box"},
+		{label: "笔中枢", color: chartStrokeBorder, kind: "box"},
+		{label: "未确认笔", color: chartPendingStroke, kind: "dashed"},
+		{label: "未确认线段", color: chartPending, kind: "dashed"},
 	}
-	row, rowOffset := 0, 0
+	row, offset := 0, 0
+	available := width - plotLeft - 10
 	for i := range items {
 		item := &items[i]
-		if plotLeft+item.offset-rowOffset+20+font.MeasureString(face, item.label).Ceil() > width-10 {
+		itemWidth := 20 + font.MeasureString(face, item.label).Ceil()
+		if offset > 0 && offset+itemWidth > available {
 			row++
-			rowOffset = item.offset
+			offset = 0
 		}
-		item.offset -= rowOffset
+		item.offset = offset
 		item.row = row
+		offset += itemWidth + 8
 	}
 	return items
 }
@@ -450,6 +458,43 @@ func pendingSegments(strokes []Stroke, segments []Segment) []Segment {
 		splits = append(splits, Segment{Start: start, End: end})
 	}
 	return splits
+}
+
+func pendingStroke(candles []Candle, strokes []Stroke) (Point, Point, bool) {
+	if len(strokes) == 0 {
+		return Point{}, Point{}, false
+	}
+	last := strokes[len(strokes)-1]
+	pivot := last.End
+	if pivot.Index < 0 || pivot.Index >= len(candles)-1 {
+		return Point{}, Point{}, false
+	}
+	low := Point{Index: pivot.Index, Price: pivot.Price}
+	high := low
+	for i := pivot.Index + 1; i < len(candles); i++ {
+		if candles[i].Low < low.Price {
+			low = Point{Index: i, Price: candles[i].Low}
+		}
+		if candles[i].High > high.Price {
+			high = Point{Index: i, Price: candles[i].High}
+		}
+	}
+	if last.Direction == Down {
+		if low.Price < pivot.Price {
+			return pivot, low, true
+		}
+		if high.Price > pivot.Price {
+			return pivot, high, true
+		}
+	} else {
+		if high.Price > pivot.Price {
+			return pivot, high, true
+		}
+		if low.Price < pivot.Price {
+			return pivot, low, true
+		}
+	}
+	return Point{}, Point{}, false
 }
 
 // pendingSegment gives the current directional extreme of the unconfirmed tail.

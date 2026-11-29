@@ -107,20 +107,50 @@ func TestDrawChineseLegend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, label := range []struct {
-		x   int
-		col color.Color
+	assertPNGLegend(t, img, chartWidth, 1)
+}
+
+func assertPNGLegend(t *testing.T, img image.Image, width int, scale float64) {
+	t.Helper()
+	face, err := chartFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	expected := []struct {
+		label string
+		color color.Color
+		kind  string
 	}{
-		{plotLeft + 4, chartUp},
-		{plotLeft + 74, chartDown},
-		{plotLeft + 144, chartStroke},
-		{plotLeft + 209, chartLine},
-		{plotLeft + 284, chartBorder},
-		{plotLeft + 399, chartStrokeBorder},
-		{plotLeft + 504, chartPending},
-	} {
-		if got := color.RGBAModel.Convert(img.At(label.x, 19)); got != label.col {
-			t.Errorf("missing legend marker at %d: %v", label.x, got)
+		{"上涨", chartUp, "box"},
+		{"下跌", chartDown, "box"},
+		{"笔", chartStroke, "line"},
+		{"线段", chartLine, "line"},
+		{"线段中枢", chartBorder, "box"},
+		{"笔中枢", chartStrokeBorder, "box"},
+		{"未确认笔", chartPendingStroke, "dashed"},
+		{"未确认线段", chartPending, "dashed"},
+	}
+	items := legendRows(face, width)
+	for _, want := range expected {
+		var found *legendItem
+		for i := range items {
+			if items[i].label == want.label {
+				found = &items[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Errorf("missing legend item %q", want.label)
+			continue
+		}
+		if found.kind != want.kind || color.RGBAModel.Convert(found.color) != color.RGBAModel.Convert(want.color) {
+			t.Errorf("legend item %q has kind %q and color %v", want.label, found.kind, found.color)
+		}
+		x := int(math.Round(float64(plotLeft+found.offset+1) * scale))
+		y := int(math.Round(float64(found.row*24+19) * scale))
+		if got := color.RGBAModel.Convert(img.At(x, y)); got != color.RGBAModel.Convert(want.color) {
+			t.Errorf("legend item %q has rendered color %v", want.label, got)
 		}
 	}
 }
@@ -274,13 +304,12 @@ func TestRenderPNGDimensions(t *testing.T) {
 		width      int
 		height     int
 		top        int
-		legendRow2 bool
 	}{
-		{"default", nil, 1600, 900, 45, false},
-		{"width only", []int{800}, 800, 900, 45, false},
-		{"custom", []int{1200, 600}, 1200, 600, 45, false},
-		{"wrapped legend", []int{400, 300}, 400, 300, 93, true},
-		{"minimum size", []int{320, 188}, 320, 188, 93, false},
+		{"default", nil, 1600, 900, 45},
+		{"width only", []int{800}, 800, 900, 45},
+		{"custom", []int{1200, 600}, 1200, 600, 45},
+		{"wrapped legend", []int{400, 300}, 400, 300, 93},
+		{"minimum size", []int{320, 188}, 320, 188, 93},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
@@ -299,11 +328,7 @@ func TestRenderPNGDimensions(t *testing.T) {
 					t.Errorf("candle missing at %v: %v", p, got)
 				}
 			}
-			if tt.legendRow2 {
-				if got := color.RGBAModel.Convert(img.At(plotLeft+4, 19+2*24)); got != chartPending {
-					t.Errorf("wrapped legend marker missing: %v", got)
-				}
-			}
+			assertPNGLegend(t, img, tt.width, 1)
 		})
 	}
 }
@@ -358,23 +383,7 @@ func TestRenderPNGAutomaticSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, item := range []struct {
-		x   int
-		col color.Color
-	}{
-		{plotLeft + 4, chartUp},
-		{plotLeft + 74, chartDown},
-		{plotLeft + 144, chartStroke},
-		{plotLeft + 209, chartLine},
-		{plotLeft + 284, chartBorder},
-		{plotLeft + 399, chartStrokeBorder},
-		{plotLeft + 504, chartPending},
-	} {
-		x, y := int(math.Floor(float64(item.x)*scale)), int(math.Floor(19*scale))
-		if got := color.RGBAModel.Convert(img.At(x, y)); got != item.col {
-			t.Errorf("scaled legend marker missing at %d: %v", item.x, got)
-		}
-	}
+	assertPNGLegend(t, img, int(math.Round(float64(config.Width)/scale)), scale)
 	scaled := func(value int) int { return int(math.Round(float64(value) * scale)) }
 	legendText := image.Rect(scaled(110), scaled(10), scaled(142), scaled(27))
 	axisText := image.Rect(scaled(75), scaled(35), scaled(90), scaled(50))
@@ -548,6 +557,47 @@ func TestRenderPendingSplit(t *testing.T) {
 	}
 	if matches < 10 {
 		t.Fatalf("missing PNG provisional line: %d matching pixels", matches)
+	}
+}
+
+func TestAnalyzeExtendsLastStrokeToNewExtreme(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		prices    []float64
+		direction Direction
+		end       Point
+	}{
+		{"downstroke new low", []float64{5, 4, 3, 4, 5, 6, 7, 6, 5, 4, 3, 4, 2}, Down, Point{12, 2}},
+		{"upstroke new high", []float64{5, 6, 7, 6, 5, 4, 3, 4, 5, 6, 7, 6, 8}, Up, Point{12, 9}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			candles := make([]Candle, len(tt.prices))
+			for i, price := range tt.prices {
+				candles[i] = Candle{
+					Date: time.Date(2026, 11, 15+i, 0, 0, 0, 0, time.UTC),
+					Open: price, High: price + 1, Low: price, Close: price,
+				}
+			}
+			result, err := Analyze(candles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			last := result.Strokes[len(result.Strokes)-1]
+			if last.Direction != tt.direction || last.End != tt.end {
+				t.Fatalf("last stroke = %+v, want direction %v end %+v", last, tt.direction, tt.end)
+			}
+			if _, _, ok := pendingStroke(candles, result.Strokes); ok {
+				t.Fatal("current directional extreme remained provisional")
+			}
+			var html bytes.Buffer
+			if err := RenderHTML(&html, candles, ""); err != nil {
+				t.Fatal(err)
+			}
+			data := parseHTMLChartData(t, html.String(), 0)
+			if data.PendingStroke != nil || data.Strokes[len(data.Strokes)-1].End != tt.end {
+				t.Fatalf("HTML result did not confirm the latest extreme: %+v", data)
+			}
+		})
 	}
 }
 

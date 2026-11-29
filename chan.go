@@ -27,7 +27,8 @@ type Point struct {
 	Price float64
 }
 
-// Stroke joins two alternating, confirmed fractals.
+// Stroke joins alternating confirmed fractals. The final stroke can extend to
+// the latest extreme in its direction while it is still forming.
 type Stroke struct {
 	Direction  Direction
 	Start, End Point
@@ -57,8 +58,8 @@ type StrokeCenter struct {
 	Start, End             Point
 }
 
-// Result contains confirmed structures. The final structures may change when
-// more candles are supplied; callers should recalculate on the complete input.
+// Result contains confirmed structures. The final stroke can extend to the
+// latest directional extreme and may change when more candles are supplied.
 type Result struct {
 	Strokes       []Stroke
 	Segments      []Segment
@@ -78,6 +79,7 @@ func Analyze(candles []Candle) (Result, error) {
 		}
 	}
 	strokes := makeStrokes(fractals(normalize(candles)))
+	extendLastStroke(candles, strokes)
 	segments := makeSegments(strokes)
 	return Result{
 		Strokes: strokes, Segments: segments, Centers: makeCenters(segments),
@@ -207,4 +209,23 @@ func makeStrokes(fs []fractal) []Stroke {
 		result = append(result, Stroke{direction, pivots[i-1].point, pivots[i].point})
 	}
 	return result
+}
+
+func extendLastStroke(candles []Candle, strokes []Stroke) {
+	if len(strokes) == 0 {
+		return
+	}
+	last := &strokes[len(strokes)-1]
+	if last.End.Index < 0 || last.End.Index >= len(candles)-1 {
+		return
+	}
+	extreme := last.End
+	for i := last.End.Index + 1; i < len(candles); i++ {
+		if last.Direction == Down && candles[i].Low < extreme.Price {
+			extreme = Point{Index: i, Price: candles[i].Low}
+		} else if last.Direction == Up && candles[i].High > extreme.Price {
+			extreme = Point{Index: i, Price: candles[i].High}
+		}
+	}
+	last.End = extreme
 }

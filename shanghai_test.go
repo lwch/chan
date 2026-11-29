@@ -76,8 +76,8 @@ func TestShanghaiIndex(t *testing.T) {
 		strokeDivergent, segmentDivergent bool
 	}{
 		{"2024-02-29", "2024-02-28", "2022-04-27", false, false},
-		{"2024-04-30", "2024-04-18", "2024-02-05", true, true},
-		{"2024-05-31", "2024-05-24", "2024-02-05", false, true},
+		{"2024-04-30", "2024-04-30", "2024-02-05", true, true},
+		{"2024-05-31", "2024-05-30", "2024-02-05", false, true},
 		{"2026-11-27", "2026-11-26", "2025-04-07", false, false},
 	} {
 		t.Run("last divergence as of "+tt.asOf, func(t *testing.T) {

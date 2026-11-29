@@ -31,6 +31,10 @@ type htmlPendingSegment struct {
 	Start, End Point
 }
 
+type htmlPendingStroke struct {
+	Start, End Point
+}
+
 type htmlCenter struct {
 	Center
 	DisplayEnd              int
@@ -54,6 +58,7 @@ type htmlChart struct {
 	Centers            []htmlCenter         `json:"centers"`
 	StrokeCenters      []htmlStrokeCenter   `json:"strokeCenters"`
 	Pending            []htmlPendingSegment `json:"pending"`
+	PendingStroke      *htmlPendingStroke   `json:"pendingStroke,omitempty"`
 }
 
 type htmlPageChart struct {
@@ -171,6 +176,9 @@ func buildHTMLPageChart(candles []Candle, title string) (htmlPageChart, error) {
 	}
 	for _, pending := range pendingSegments(result.Strokes, result.Segments) {
 		data.Pending = append(data.Pending, htmlPendingSegment{Start: pending.Start, End: pending.End})
+	}
+	if start, end, ok := pendingStroke(candles, result.Strokes); ok {
+		data.PendingStroke = &htmlPendingStroke{Start: start, End: end}
 	}
 	encoded, err := json.Marshal(data)
 	if err != nil {

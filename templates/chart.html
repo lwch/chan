@@ -7,7 +7,7 @@
   --chart-button: #f4f7fb; --chart-button-hover: #e9eff8; --chart-border: #c9cfd8;
   --chart-up: #cd2b2b; --chart-down: #008b58; --chart-flat: #64696e;
   --chart-stroke: #617d93; --chart-segment: #235bd2; --chart-center: #ca8b00; --chart-stroke-center: #0087a5;
-  --chart-pending: #8c32b4; --chart-crosshair: #777;
+  --chart-pending: #8c32b4; --chart-pending-stroke: #d65f00; --chart-crosshair: #777;
   --chart-center-fill: rgba(255,189,30,0.15); --chart-stroke-center-fill: rgba(55,170,205,0.14);
   --chart-tooltip: rgba(255,255,255,0.96);
   color: var(--chart-text); font: 14px/1.5 ChartChinese, sans-serif;
@@ -18,7 +18,7 @@
   --chart-button: #303946; --chart-button-hover: #465466; --chart-border: #708093;
   --chart-up: #ff7171; --chart-down: #3ccc8e; --chart-flat: #aeb8c4;
   --chart-stroke: #b6c7d6; --chart-segment: #78a7ff; --chart-center: #f5bb48; --chart-stroke-center: #5dd2e9;
-  --chart-pending: #d99af5; --chart-crosshair: #aeb8c4;
+  --chart-pending: #d99af5; --chart-pending-stroke: #ffb36b; --chart-crosshair: #aeb8c4;
   --chart-center-fill: rgba(245,187,72,0.19); --chart-stroke-center-fill: rgba(93,210,233,0.17);
   --chart-tooltip: rgba(39,49,62,0.98);
 }
@@ -135,6 +135,7 @@
     <span class="legend-line" style="--color:var(--chart-segment)">线段</span>
     <span class="legend-center" style="--color:var(--chart-center)">线段中枢</span>
     <span class="legend-center" style="--color:var(--chart-stroke-center)">笔中枢</span>
+    <span class="legend-pending" style="--color:var(--chart-pending-stroke)">未确认笔</span>
     <span class="legend-pending" style="--color:var(--chart-pending)">未确认线段</span>
   </div>
   <div class="chart">
@@ -172,7 +173,7 @@ function initializeChart(root) {
   const tooltip = element("tooltip");
   const strokeSwitch = element("strokes");
   const sceneColors = ["bg", "text", "grid", "center-fill", "center", "stroke-center-fill",
-    "stroke-center", "up", "down", "flat", "stroke", "segment", "pending"];
+    "stroke-center", "up", "down", "flat", "stroke", "segment", "pending", "pending-stroke"];
   const state = { first: 0, end: candles.length, hover: -1, drag: null };
   const dates = candles.map(c => /^(?!0000)\d{4}-\d{2}-\d{2}/.test(c.date) ?
     Date.parse(c.date.slice(0, 10) + "T00:00:00Z") : NaN);
@@ -356,6 +357,11 @@ function initializeChart(root) {
         const x0 = xAt(stroke.Start.Index), y0 = yAt(stroke.Start.Price);
         const x1 = xAt(stroke.End.Index), y1 = yAt(stroke.End.Price);
         strokeLine(x0, y0, x1, y1, color("stroke"), false, 1);
+      }
+      if (data.pendingStroke) {
+        const stroke = data.pendingStroke;
+        strokeLine(xAt(stroke.Start.Index), yAt(stroke.Start.Price),
+          xAt(stroke.End.Index), yAt(stroke.End.Price), color("pending-stroke"), true);
       }
     }
     for (const segment of data.segments || []) {
