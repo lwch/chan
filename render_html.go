@@ -31,6 +31,18 @@ type htmlPendingSegment struct {
 	Start, End Point
 }
 
+type htmlCenter struct {
+	Center
+	DisplayEnd              int
+	DisplayLow, DisplayHigh float64
+}
+
+type htmlStrokeCenter struct {
+	StrokeCenter
+	DisplayEnd              int
+	DisplayLow, DisplayHigh float64
+}
+
 type htmlChart struct {
 	Candles            []htmlCandle         `json:"candles"`
 	Strokes            []Stroke             `json:"strokes"`
@@ -39,8 +51,8 @@ type htmlChart struct {
 	Segments           []Segment            `json:"segments"`
 	SegmentMoves       []StrokeStrength     `json:"segmentStrengths"`
 	SegmentDivergences []SegmentDivergence  `json:"segmentDivergences"`
-	Centers            []Center             `json:"centers"`
-	StrokeCenters      []StrokeCenter       `json:"strokeCenters"`
+	Centers            []htmlCenter         `json:"centers"`
+	StrokeCenters      []htmlStrokeCenter   `json:"strokeCenters"`
 	Pending            []htmlPendingSegment `json:"pending"`
 }
 
@@ -137,8 +149,16 @@ func buildHTMLPageChart(candles []Candle, title string) (htmlPageChart, error) {
 		Segments:           result.Segments,
 		SegmentMoves:       segmentMoves,
 		SegmentDivergences: segmentDivergences(segmentMoves),
-		Centers:            result.Centers,
-		StrokeCenters:      result.StrokeCenters,
+	}
+	for _, center := range result.Centers {
+		end, low, high := centerDisplayBounds(result.Segments[center.StartSegment:center.EndSegment+1], center.Low, center.High,
+			func(s Segment) (Point, Point) { return s.Start, s.End })
+		data.Centers = append(data.Centers, htmlCenter{center, end.Index, low, high})
+	}
+	for _, center := range result.StrokeCenters {
+		end, low, high := centerDisplayBounds(result.Strokes[center.StartStroke:center.EndStroke+1], center.Low, center.High,
+			func(s Stroke) (Point, Point) { return s.Start, s.End })
+		data.StrokeCenters = append(data.StrokeCenters, htmlStrokeCenter{center, end.Index, low, high})
 	}
 	for i, candle := range candles {
 		if !candle.Date.IsZero() {

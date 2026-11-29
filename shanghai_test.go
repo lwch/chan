@@ -236,6 +236,59 @@ func TestShanghaiIndex(t *testing.T) {
 	if err := RenderHTML(&htmlData, candles, "上证指数"); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("stroke center display", func(t *testing.T) {
+		first := 0
+		for first < len(candles) && candles[first].Date.Format("2006-01-02") < "2023-11-27" {
+			first++
+		}
+		for _, fixture := range []struct {
+			name    string
+			candles []Candle
+		}{
+			{"full history", candles},
+			{"three years", candles[first:]},
+		} {
+			t.Run(fixture.name, func(t *testing.T) {
+				var output bytes.Buffer
+				if err := RenderHTML(&output, fixture.candles, "上证指数"); err != nil {
+					t.Fatal(err)
+				}
+				data := parseHTMLChartData(t, output.String(), 0)
+				for _, expected := range []struct {
+					date, end                 string
+					displayLow, displayHigh   float64
+					analysisLow, analysisHigh float64
+				}{
+					{"2023-12-21", "2024-02-05", 2882.02, 2976.27, 2882.02, 2976.27},
+					{"2024-03-19", "2024-09-18", 2984.12, 3174.27, 2984.12, 3090.05},
+				} {
+					t.Run(expected.date, func(t *testing.T) {
+						for _, center := range data.StrokeCenters {
+							start := fixture.candles[center.Start.Index].Date.Format("2006-01-02")
+							end := fixture.candles[center.DisplayEnd].Date.Format("2006-01-02")
+							if start > expected.date || end < expected.date {
+								continue
+							}
+							if end != expected.end {
+								t.Fatalf("display endpoint = %s, want %s", end, expected.end)
+							}
+							if center.DisplayLow != expected.displayLow || center.DisplayHigh != expected.displayHigh {
+								t.Fatalf("display bounds = %v..%v, want %v..%v", center.DisplayLow, center.DisplayHigh, expected.displayLow, expected.displayHigh)
+							}
+							if center.Low != expected.analysisLow || center.High != expected.analysisHigh {
+								t.Fatalf("analysis bounds changed: %v..%v", center.Low, center.High)
+							}
+							if browser := os.Getenv("CHAN_CHROMIUM"); browser != "" {
+								testStrokeCenterInBrowser(t, browser, output.String(), center.Start.Index, center.DisplayEnd, center.DisplayHigh, center.DisplayLow)
+							}
+							return
+						}
+						t.Fatalf("stroke center containing %s not found", expected.date)
+					})
+				}
+			})
+		}
+	})
 	if !bytes.Contains(htmlData.Bytes(), []byte("1990-12-19")) ||
 		!bytes.Contains(htmlData.Bytes(), []byte(candles[len(candles)-1].Date.Format("2006-01-02"))) {
 		t.Error("HTML does not contain the full date range")

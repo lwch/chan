@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -103,14 +104,183 @@ func TestRenderHTMLData(t *testing.T) {
 		!reflect.DeepEqual(data.Divergences, strokeDivergences(strokeStrengths(result.Strokes))) ||
 		!reflect.DeepEqual(data.Segments, result.Segments) ||
 		!reflect.DeepEqual(data.SegmentMoves, segmentStrengths(result.Segments)) ||
-		!reflect.DeepEqual(data.SegmentDivergences, segmentDivergences(segmentStrengths(result.Segments))) ||
-		!reflect.DeepEqual(data.Centers, result.Centers) ||
-		!reflect.DeepEqual(data.StrokeCenters, result.StrokeCenters) {
+		!reflect.DeepEqual(data.SegmentDivergences, segmentDivergences(segmentStrengths(result.Segments))) {
 		t.Fatalf("chart structures differ from analysis: %+v", data)
+	}
+	if len(data.Centers) != len(result.Centers) || len(data.StrokeCenters) != len(result.StrokeCenters) {
+		t.Fatal("chart centers differ from analysis")
+	}
+	for i, center := range data.Centers {
+		if center.Center != result.Centers[i] {
+			t.Fatalf("chart center %d differs from analysis", i)
+		}
+	}
+	for i, center := range data.StrokeCenters {
+		if center.StrokeCenter != result.StrokeCenters[i] {
+			t.Fatalf("chart stroke center %d differs from analysis", i)
+		}
 	}
 	startPoint, endPoint, ok := pendingSegment(result.Strokes, result.Segments)
 	if !ok || len(data.Pending) != 1 || data.Pending[0].Start != startPoint || data.Pending[0].End != endPoint {
 		t.Fatalf("incorrect pending segment: %+v", data.Pending)
+	}
+}
+
+func TestCenterDisplayEnd(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		start, end float64
+		want       int
+	}{
+		{"leaves above", 5, 11, 1},
+		{"leaves below", 5, -1, 1},
+		{"leaves from boundary", 10, 11, 1},
+		{"ends inside", 5, 8, 2},
+		{"ends on boundary", 5, 10, 2},
+		{"crosses from outside", -1, 11, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := centerDisplayEnd(Point{1, tt.start}, Point{2, tt.end}, 0, 10)
+			if got.Index != tt.want {
+				t.Fatalf("display endpoint = %+v, want index %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCenterDisplayBounds(t *testing.T) {
+	strokes := strokesFromPrices(1, 10, 4, 12, 5, 11, 6, 20)
+	end, low, high := centerDisplayBounds(strokes, 4, 10, func(s Stroke) (Point, Point) {
+		return s.Start, s.End
+	})
+	if end != (Point{6, 6}) || low != 4 || high != 12 {
+		t.Fatalf("display bounds = (%+v, %v, %v), want (point 6, 4, 12)", end, low, high)
+	}
+	strokes = strokesFromPrices(1, 10, 4, 8)
+	end, low, high = centerDisplayBounds(strokes, 4, 8, func(s Stroke) (Point, Point) {
+		return s.Start, s.End
+	})
+	if end != (Point{3, 8}) || low != 4 || high != 10 {
+		t.Fatalf("display bounds without departure = (%+v, %v, %v), want (point 3, 4, 10)", end, low, high)
+	}
+	strokes = strokesFromPrices(1, 10, 4, 12, 3, 11, -2, 20)
+	end, low, high = centerDisplayBounds(strokes, 4, 10, func(s Stroke) (Point, Point) {
+		return s.Start, s.End
+	})
+	if end != (Point{6, -2}) || low != 4 || high != 12 {
+		t.Fatalf("display bounds after extension = (%+v, %v, %v), want (point 6, 4, 12)", end, low, high)
+	}
+	strokes = strokesFromPrices(0, 10, 4, 20)
+	end, low, high = centerDisplayBounds(strokes, 4, 10, func(s Stroke) (Point, Point) {
+		return s.Start, s.End
+	})
+	if end != (Point{2, 4}) || low != 4 || high != 10 {
+		t.Fatalf("display bounds before departure = (%+v, %v, %v), want (point 2, 4, 10)", end, low, high)
+	}
+}
+
+func TestShenzhenAprilStrokeCenterDisplayEnd(t *testing.T) {
+	input, err := os.ReadFile("testdata/shenzhen-index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		Data struct {
+			Klines []string `json:"klines"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(input, &response); err != nil {
+		t.Fatal(err)
+	}
+	candles := make([]Candle, 0, len(response.Data.Klines))
+	for i, line := range response.Data.Klines {
+		fields := strings.Split(line, ",")
+		if len(fields) < 5 {
+			t.Fatalf("record %d: invalid K line", i)
+		}
+		date, err := time.Parse("2006-01-02", fields[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values [4]float64
+		for j := range values {
+			values[j], err = strconv.ParseFloat(fields[j+1], 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		candles = append(candles, Candle{Date: date, Open: values[0], Close: values[1], High: values[2], Low: values[3]})
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, candles, "深证成指"); err != nil {
+		t.Fatal(err)
+	}
+	data := parseHTMLChartData(t, output.String(), 0)
+	for _, center := range data.StrokeCenters {
+		if candles[center.Start.Index].Date.Format("2006-01-02") != "2025-04-09" {
+			continue
+		}
+		if got := candles[center.DisplayEnd].Date.Format("2006-01-02"); got != "2025-06-23" {
+			t.Fatalf("display endpoint = %s, want 2025-06-23", got)
+		}
+		if got := candles[center.End.Index].Date.Format("2006-01-02"); got != "2025-10-09" {
+			t.Fatalf("analysis endpoint changed: %s", got)
+		}
+		if center.DisplayHigh != 10418.44 || center.DisplayLow != 9799.65 {
+			t.Fatalf("display price bounds = %v..%v, want 9799.65..10418.44", center.DisplayLow, center.DisplayHigh)
+		}
+		if center.High != 9990.03 || center.Low != 9799.65 {
+			t.Fatalf("analysis price bounds changed: %v..%v", center.Low, center.High)
+		}
+		if browser := os.Getenv("CHAN_CHROMIUM"); browser != "" {
+			testStrokeCenterInBrowser(t, browser, output.String(), center.Start.Index, center.DisplayEnd, center.DisplayHigh, center.DisplayLow)
+		}
+		return
+	}
+	t.Fatal("April 2025 stroke center not found")
+}
+
+func testStrokeCenterInBrowser(t *testing.T, browser, chart string, start, end int, high, low float64) {
+	t.Helper()
+	const setup = `<script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.centerRects = [];
+const strokeRect = CanvasRenderingContext2D.prototype.strokeRect;
+CanvasRenderingContext2D.prototype.strokeRect = function(x, y, w, h) {
+  if (this.strokeStyle === "#0087a5") window.centerRects.push({x, right: x + w, y, bottom: y + h});
+  return strokeRect.call(this, x, y, w, h);
+};
+</script>`
+	check := fmt.Sprintf(`<script>
+window.addEventListener("load", () => {
+  const root = document.querySelector(".chanlun-chart"), canvas = root.querySelector("canvas");
+  const data = JSON.parse(root.querySelector('[data-role="chart-data"]').textContent);
+  const first = data.candles.findIndex(c => c.date.startsWith(root.querySelector('[data-role="date-start"]').value));
+  const x = index => 90 + (index - first) * (canvas.clientWidth - 18 - 90) / (data.candles.length - first - 1);
+  const candles = data.candles.slice(first), max = Math.max(...candles.map(c => c.High)), min = Math.min(...candles.map(c => c.Low));
+  const height = canvas.clientHeight, area = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
+  const y = price => 16 + (max - price) / (max - min) * (height - 38 - 2 * area - 16);
+  const found = window.centerRects.some(rect => Math.abs(rect.x - x(%d)) < 0.1 && Math.abs(rect.right - x(%d)) < 0.1 &&
+    Math.abs(rect.y - y(%g)) < 0.1 && Math.abs(rect.bottom - y(%g)) < 0.1);
+  document.body.dataset.centerTest = found ? "ok" : "missing";
+});
+</script>`, start, end, high, low)
+	html := `<!doctype html><html><head><meta charset="utf-8">` + setup + `</head><body>` + chart + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shenzhen.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(dom, []byte(`data-center-test="ok"`)) {
+		t.Fatal("stroke center was not drawn at the expected bounds")
 	}
 }
 

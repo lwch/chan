@@ -205,10 +205,14 @@ func RenderPNG(w io.Writer, candles []Candle, dimensions ...int) error {
 		return image.Rect(x(start.Index), y(high), x(end.Index)+1, y(low)+1)
 	}
 	for _, c := range result.Centers {
-		drawCenter(plot, centerRect(c.Start, c.End, c.Low, c.High), chartCenter, chartBorder, scaled(1))
+		end, low, high := centerDisplayBounds(result.Segments[c.StartSegment:c.EndSegment+1], c.Low, c.High,
+			func(s Segment) (Point, Point) { return s.Start, s.End })
+		drawCenter(plot, centerRect(c.Start, end, low, high), chartCenter, chartBorder, scaled(1))
 	}
 	for _, c := range result.StrokeCenters {
-		drawCenter(plot, centerRect(c.Start, c.End, c.Low, c.High), chartStrokeCenter, chartStrokeBorder, scaled(1))
+		end, low, high := centerDisplayBounds(result.Strokes[c.StartStroke:c.EndStroke+1], c.Low, c.High,
+			func(s Stroke) (Point, Point) { return s.Start, s.End })
+		drawCenter(plot, centerRect(c.Start, end, low, high), chartStrokeCenter, chartStrokeBorder, scaled(1))
 	}
 
 	bodyWidth := 7
@@ -322,6 +326,27 @@ func drawLegend(img *image.RGBA, face font.Face, items []legendItem) {
 		}
 		chineseText(img, face, x+20, y+25, item.label, chartMuted)
 	}
+}
+
+func centerDisplayEnd(start, end Point, low, high float64) Point {
+	if end.Price < low || end.Price > high {
+		return start
+	}
+	return end
+}
+
+func centerDisplayBounds[T any](items []T, low, high float64, points func(T) (Point, Point)) (Point, float64, float64) {
+	lastStart, lastEnd := points(items[len(items)-1])
+	end := centerDisplayEnd(lastStart, lastEnd, low, high)
+	displayHigh := math.Inf(-1)
+	for _, item := range items[:3] {
+		_, point := points(item)
+		if point.Index > end.Index {
+			break
+		}
+		displayHigh = math.Max(displayHigh, point.Price)
+	}
+	return end, low, displayHigh
 }
 
 func drawCenter(img *image.RGBA, rect image.Rectangle, fill, border color.Color, thickness int) {

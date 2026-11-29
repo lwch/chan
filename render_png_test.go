@@ -161,7 +161,7 @@ func TestDrawPNGWithSegmentsAndCenter(t *testing.T) {
 				t.Fatal(err)
 			}
 			right, bottom := size[0]-30, size[1]-55-110-90
-			counts := map[color.RGBA]int{chartUp: 0, chartDown: 0, chartLine: 0, chartStroke: 0, chartBorder: 0, chartStrokeBorder: 0, chartPending: 0}
+			counts := map[color.RGBA]int{chartUp: 0, chartDown: 0, chartLine: 0, chartStroke: 0, chartStrokeBorder: 0, chartPending: 0}
 			for y := plotTop; y <= bottom; y++ {
 				for x := plotLeft; x <= right; x++ {
 					c := color.RGBAModel.Convert(img.At(x, y)).(color.RGBA)
@@ -197,7 +197,9 @@ func TestDrawPNGWithSegmentsAndCenter(t *testing.T) {
 			}
 			strokeCenter := result.StrokeCenters[0]
 			left := plotLeft + int(float64(strokeCenter.Start.Index)*float64(right-plotLeft)/float64(len(candles)-1))
-			top := plotTop + int(math.Round((12.1-strokeCenter.High)/(12.1-(-0.1))*float64(bottom-plotTop)))
+			_, _, high := centerDisplayBounds(result.Strokes[strokeCenter.StartStroke:strokeCenter.EndStroke+1],
+				strokeCenter.Low, strokeCenter.High, func(s Stroke) (Point, Point) { return s.Start, s.End })
+			top := plotTop + int(math.Round((12.1-high)/(12.1-(-0.1))*float64(bottom-plotTop)))
 			if got := color.RGBAModel.Convert(img.At(left+4, top)).(color.RGBA); got != chartStrokeBorder {
 				t.Errorf("stroke center border missing at its expected bounds: %v", got)
 			}
