@@ -24,8 +24,8 @@
   --chart-center-fill: rgba(245,187,72,0.19); --chart-stroke-center-fill: rgba(93,210,233,0.17);
   --chart-tooltip: rgba(39,49,62,0.98);
 }
-.chanlun-chart .chart-container { max-width: 1800px; margin: 16px auto; padding: 0 8px; }
-.chanlun-chart .panel { background: var(--chart-bg); padding: clamp(12px, 2vw, 24px); }
+.chanlun-chart .chart-container { max-width: 1800px; margin: 16px auto; padding: 0 2px; }
+.chanlun-chart .panel { background: var(--chart-bg); padding: clamp(12px, 2vw, 24px) 4px; }
 .chanlun-chart .heading { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-bottom: 18px; }
 .chanlun-chart [data-role="title"] { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: clamp(20px, 2vw, 24px); line-height: 36px; letter-spacing: 0.02em; }
 .chanlun-chart .toolbar, .chanlun-chart .legend { display: flex; flex-wrap: wrap; align-items: center; }
@@ -73,6 +73,9 @@
 .chanlun-chart [data-role="tooltip"] { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box; max-width: calc(100% - 16px); padding: 10px 14px; border: 1px solid var(--chart-border); border-radius: 10px; background: var(--chart-tooltip); box-shadow: 0 8px 24px rgba(0,0,0,0.14); white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .chanlun-chart [data-role="detail"] { min-height: 22px; margin: 12px 0 0; padding: 10px 14px; border-radius: 8px; background: var(--chart-surface); font-variant-numeric: tabular-nums; }
 .chanlun-chart .hint { color: var(--chart-muted); margin: 10px 0 0; font-size: 12px; }
+@media (max-width: 600px) {
+  .chanlun-chart canvas { min-width: 0; }
+}
 </style>
 <template data-role="chart-template">
 <div class="chanlun-chart" lang="zh-CN">
@@ -290,12 +293,12 @@ function initializeChart(root) {
     ctx.font = "12px ChartChinese, sans-serif";
     const prices = priceLabels(high, low);
     const labelWidth = Math.max(...prices.map(label => ctx.measureText(label).width));
-    const left = clamp(Math.ceil(labelWidth) + 12, 90, Math.max(90, width - 120));
+    const left = clamp(Math.ceil(labelWidth) + 12, 64, Math.max(64, width - 120));
     let strengthAreaHeight = clamp(Math.round(height * 0.16), 56, 140);
     strengthAreaHeight = Math.min(strengthAreaHeight, Math.max(28, height - 120));
     const segmentAreaHeight = segmentStrengths.length ?
       Math.min(strengthAreaHeight, Math.max(0, height - 120 - strengthAreaHeight)) : 0;
-    plot = { left, right: width - 18, top: 16, bottom: height - 38 - strengthAreaHeight - segmentAreaHeight, low, high };
+    plot = { left, right: width - 10, top: 16, bottom: height - 38 - strengthAreaHeight - segmentAreaHeight, low, high };
     ctx.lineWidth = 1;
     ctx.strokeStyle = color("grid");
     ctx.fillStyle = color("text");

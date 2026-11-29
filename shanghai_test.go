@@ -308,6 +308,7 @@ window.marks = []; window.bars = []; window.arrows = [];
 const fillText = CanvasRenderingContext2D.prototype.fillText;
 CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
   if (text === "背驰") window.marks.push({x, y});
+  if (this.textAlign === "right" && this.textBaseline === "middle") window.plotLeft = x + 6;
   return fillText.call(this, text, x, y, ...args);
 };
 const fillRect = CanvasRenderingContext2D.prototype.fillRect;
@@ -333,7 +334,7 @@ window.addEventListener("load", () => {
   const segmentBottom = height - 38 - 2 * area + 24 + area - 8;
   const visible = data.segmentDivergences.filter(d => d.End.Index >= first);
   const found = visible.some(d => {
-    const x = Math.round(90 + (d.End.Index - first) * (canvas.clientWidth - 18 - 90) / (count - 1));
+    const x = Math.round(window.plotLeft + (d.End.Index - first) * (canvas.clientWidth - 10 - window.plotLeft) / (count - 1));
     return window.bars.some(bar => x === bar.x + Math.floor(bar.w / 2) &&
       Math.abs(bar.y + bar.h - segmentBottom) < 0.1 &&
       window.marks.some(mark => Math.abs(mark.x - x) < 0.1 && Math.abs(mark.y - (bar.y - 17)) < 0.1) &&

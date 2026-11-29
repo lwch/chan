@@ -245,6 +245,11 @@ func testStrokeCenterInBrowser(t *testing.T, browser, chart string, start, end i
 	const setup = `<script>
 window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
 window.centerRects = [];
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if (this.textAlign === "right" && this.textBaseline === "middle") window.plotLeft = x + 6;
+  return fillText.call(this, text, x, y, ...args);
+};
 const strokeRect = CanvasRenderingContext2D.prototype.strokeRect;
 CanvasRenderingContext2D.prototype.strokeRect = function(x, y, w, h) {
   if (this.strokeStyle === "#0087a5") window.centerRects.push({x, right: x + w, y, bottom: y + h});
@@ -256,7 +261,7 @@ window.addEventListener("load", () => {
   const root = document.querySelector(".chanlun-chart"), canvas = root.querySelector("canvas");
   const data = JSON.parse(root.querySelector('[data-role="chart-data"]').textContent);
   const first = data.candles.findIndex(c => c.date.startsWith(root.querySelector('[data-role="date-start"]').value));
-  const x = index => 90 + (index - first) * (canvas.clientWidth - 18 - 90) / (data.candles.length - first - 1);
+  const x = index => window.plotLeft + (index - first) * (canvas.clientWidth - 10 - window.plotLeft) / (data.candles.length - first - 1);
   const candles = data.candles.slice(first), max = Math.max(...candles.map(c => c.High)), min = Math.min(...candles.map(c => c.Low));
   const height = canvas.clientHeight, area = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
   const y = price => 16 + (max - price) / (max - min) * (height - 38 - 2 * area - 16);
@@ -389,6 +394,7 @@ const fillText = CanvasRenderingContext2D.prototype.fillText;
 CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
   if (text === "背驰") window.marks.push({x, y, font: this.font});
   if ((text === "线段" || text === "笔") && this.textAlign === "center") window.panels.push({text, y});
+  if (this.textAlign === "right" && this.textBaseline === "middle") window.plotLeft = x + 6;
   return fillText.call(this, text, x, y, ...args);
 };
 const fillRect = CanvasRenderingContext2D.prototype.fillRect;
@@ -415,7 +421,7 @@ window.addEventListener("load", () => {
   const segmentsShown = segmentPanel && strokePanel && segmentPanel.y < strokePanel.y &&
     data.segmentStrengths.length === data.segments.length &&
     data.segmentStrengths.every(segment => {
-      const x = Math.round(90 + segment.End.Index * (canvas.clientWidth - 18 - 90) / (data.candles.length - 1));
+      const x = Math.round(window.plotLeft + segment.End.Index * (canvas.clientWidth - 10 - window.plotLeft) / (data.candles.length - 1));
       return window.rects.some(rect => x === rect.x + Math.floor(rect.w / 2) &&
         rect.y > segmentPanel.y - canvas.clientHeight * 0.1 && rect.y + rect.h < strokePanel.y);
     });
@@ -625,6 +631,7 @@ func TestRenderHTMLInteraction(t *testing.T) {
 window.requestAnimationFrame = function(callback) { callback(performance.now()); return 0; };
 window.axisTicks = [];
 window.axisColor = "";
+window.plotLeft = new WeakMap();
 window.dateTicks = new WeakMap();
 window.strokeStyles = new WeakMap();
 const originalTransform = CanvasRenderingContext2D.prototype.setTransform;
@@ -645,6 +652,7 @@ CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
   if (this.textAlign === "right" && this.textBaseline === "middle") {
     window.axisTicks.push(Number(text));
     window.axisColor = this.fillStyle;
+    window.plotLeft.set(this.canvas, x + 6);
   }
   if (this.textAlign === "left" && this.textBaseline === "top") window.dateTicks.get(this.canvas).push(text);
   return originalText.call(this, text, x, y, ...args);
@@ -710,7 +718,7 @@ window.addEventListener("load", () => {
     const canvas = element("chart"), rect = () => canvas.getBoundingClientRect();
     const height = canvas.clientHeight;
     const strengthHeight = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
-    const left = 90, right = canvas.clientWidth - 18, top = 16, bottom = height - 38 - strengthHeight;
+    const left = 64, right = canvas.clientWidth - 10, top = 16, bottom = height - 38 - strengthHeight;
     const x = t => left + t * (right - left), y = t => top + t * (bottom - top);
     const pointer = (kind, px, py, shiftKey = false) => {
       const event = new PointerEvent(kind, {pointerId: 1, button: 0, clientX: rect().left + px,
@@ -879,7 +887,10 @@ window.addEventListener("load", () => {
     roots[0].style.width = "350px";
     window.dispatchEvent(new Event("resize"));
     check(getComputedStyle(canvas).touchAction === "none", "touch gestures are not captured");
-    const touchX = fraction => left + fraction * (canvas.clientWidth - 18 - left);
+    const touchX = fraction => {
+      const plotLeft = window.plotLeft.get(canvas);
+      return plotLeft + fraction * (canvas.clientWidth - 10 - plotLeft);
+    };
     const touch = (kind, id, px, py) => {
       canvas.dispatchEvent(new PointerEvent(kind, {pointerId: id, pointerType: "touch", button: 0,
         clientX: rect().left + px, clientY: rect().top + py, bubbles: true}));
@@ -1231,6 +1242,111 @@ window.addEventListener("load", () => {
 			}
 		}
 		t.Fatal("browser interaction test did not complete")
+	}
+}
+
+func TestRenderHTMLLayout(t *testing.T) {
+	browser := os.Getenv("CHAN_CHROMIUM")
+	if browser == "" {
+		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
+	}
+	candles := make([]Candle, 100)
+	for i := range candles {
+		price := float64(i)
+		candles[i] = Candle{
+			Date: time.Date(2024, 1, 1+i, 0, 0, 0, 0, time.UTC),
+			Open: price + 30, High: price + 100, Low: price, Close: price + 70,
+		}
+	}
+	page := NewHTMLPage()
+	if err := page.AddChart(candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i := range candles {
+		candles[i].Open += 12345678
+		candles[i].High += 12345678
+		candles[i].Low += 12345678
+		candles[i].Close += 12345678
+	}
+	if err := page.AddChart(candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := page.RenderHTML(&output); err != nil {
+		t.Fatal(err)
+	}
+	const setup = `<script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.labels = new WeakMap();
+const transform = CanvasRenderingContext2D.prototype.setTransform;
+CanvasRenderingContext2D.prototype.setTransform = function(...args) {
+  window.labels.set(this.canvas, []);
+  return transform.apply(this, args);
+};
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if ((this.textAlign === "right" && this.textBaseline === "middle") ||
+      (this.textAlign === "left" && this.textBaseline === "top")) {
+    window.labels.get(this.canvas).push({text, x, width: this.measureText(text).width, align: this.textAlign});
+  }
+  return fillText.call(this, text, x, y, ...args);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  try {
+    const check = (condition, message) => { if (!condition) throw new Error(message); };
+    const roots = document.querySelectorAll(".chanlun-chart");
+    for (const width of window.innerWidth <= 600 ? [320, 390] : [800, 1200]) {
+      for (const root of roots) {
+        root.style.width = width + "px";
+        window.dispatchEvent(new Event("resize"));
+        const chart = root.querySelector(".chart"), canvas = root.querySelector("canvas");
+        const labels = window.labels.get(canvas);
+        const prices = labels.filter(label => label.align === "right");
+        const dates = labels.filter(label => label.align === "left");
+        check(canvas.clientWidth === width - 12 && chart.scrollWidth === chart.clientWidth,
+          "chart width or overflow: " + width + ", " + canvas.clientWidth);
+        check(prices.length === 5 && dates.length >= 2 &&
+          prices.every(label => label.x - label.width >= 0) &&
+          dates.every(label => label.x >= 0 && label.x + label.width <= canvas.clientWidth + 0.1),
+          "axis labels clipped: " + JSON.stringify(labels));
+        if (root === roots[0]) check(prices[0].x + 6 <= 70, "price axis leaves too much blank space");
+      }
+    }
+    document.body.dataset.layout = "ok";
+  } catch (error) {
+    document.body.dataset.layout = "error:" + error.message;
+  }
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
+		setup + `</head><body>` + output.String() + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mobile.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, viewport := range []string{"500,900", "1000,900"} {
+		cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+			"--window-size="+viewport, "--user-data-dir="+filepath.Join(dir, "profile-"+viewport),
+			"--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+		result, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("browser failed for %s: %v", viewport, err)
+		}
+		if !bytes.Contains(result, []byte(`data-layout="ok"`)) {
+			start := bytes.Index(result, []byte("data-layout="))
+			if start >= 0 {
+				end := bytes.IndexByte(result[start:], '>')
+				if end > 0 {
+					t.Fatalf("layout failed for %s: %s", viewport, result[start:start+end])
+				}
+			}
+			t.Fatalf("layout test did not complete for %s", viewport)
+		}
 	}
 }
 
