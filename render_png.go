@@ -256,8 +256,8 @@ func RenderPNG(w io.Writer, candles []Candle, dimensions ...int) error {
 		clippedThickLine(plot, x0, y0, x1, y1, chartLine, false, scaled(1))
 		clippedThickLine(plot, x0, y0+scaled(1), x1, y1+scaled(1), chartLine, false, scaled(1))
 	}
-	if start, end, ok := pendingSegment(result.Strokes, result.Segments); ok {
-		x0, y0, x1, y1 := x(start.Index), y(start.Price), x(end.Index), y(end.Price)
+	for _, pending := range pendingSegments(result.Strokes, result.Segments) {
+		x0, y0, x1, y1 := x(pending.Start.Index), y(pending.Start.Price), x(pending.End.Index), y(pending.End.Price)
 		clippedThickLine(plot, x0, y0, x1, y1, chartPending, true, scaled(1))
 		clippedThickLine(plot, x0, y0+scaled(1), x1, y1+scaled(1), chartPending, true, scaled(1))
 	}
@@ -413,6 +413,18 @@ func dateAxis(candles []Candle) (layout, title string, hasDates bool) {
 		title = "日期/序号"
 	}
 	return layout, title, true
+}
+
+func pendingSegments(strokes []Stroke, segments []Segment) []Segment {
+	_, splits := segmentState(strokes)
+	tail := segments
+	if len(splits) > 0 {
+		tail = splits
+	}
+	if start, end, ok := pendingSegment(strokes, tail); ok {
+		splits = append(splits, Segment{Start: start, End: end})
+	}
+	return splits
 }
 
 // pendingSegment gives the current directional extreme of the unconfirmed tail.

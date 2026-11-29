@@ -107,7 +107,7 @@ func TestRenderHTMLData(t *testing.T) {
 		t.Fatalf("chart structures differ from analysis: %+v", data)
 	}
 	startPoint, endPoint, ok := pendingSegment(result.Strokes, result.Segments)
-	if !ok || data.Pending == nil || data.Pending.Start != startPoint || data.Pending.End != endPoint {
+	if !ok || len(data.Pending) != 1 || data.Pending[0].Start != startPoint || data.Pending[0].End != endPoint {
 		t.Fatalf("incorrect pending segment: %+v", data.Pending)
 	}
 }
@@ -636,6 +636,7 @@ window.addEventListener("load", () => {
     autoAxes();
     horizontalWheel(0, {deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE, shiftKey: true});
     check(range().includes("31–100 / 100"), "Shift wheel did not pan: " + range());
+    autoAxes();
     element("reset").click();
     element("zoom-in").click();
     horizontalWheel(smallDelta);
@@ -651,8 +652,10 @@ window.addEventListener("load", () => {
     element("reset").click();
     verticalWheel(-100);
     check(visibleCount() === 95, "100px wheel zoom should show 95 candles: " + range());
+    autoAxes();
     verticalWheel(100);
     check(visibleCount() === 100, "reverse wheel zoom did not restore full range: " + range());
+    autoAxes();
     element("reset").click();
     for (let i = 0; i < 100; i++) verticalWheel(-1);
     check(visibleCount() === 95, "small wheel deltas did not accumulate smoothly: " + range());
@@ -666,24 +669,22 @@ window.addEventListener("load", () => {
     pointer("pointerdown", x(0.25), y(0.25));
     pointer("pointermove", x(0.75), y(0.75));
     pointer("pointerup", x(0.75), y(0.75));
-    const panStart = pointer("pointerdown", x(0.5), y(0.5), true);
-    const panEnd = pointer("pointermove", x(0.6), y(0.6), true);
+    pointer("pointerdown", x(0.5), y(0.5), true);
+    pointer("pointermove", x(0.6), y(0.6), true);
     pointer("pointerup", x(0.6), y(0.6), true);
     check(range().includes("21–70 / 100"), "pan range: " + range());
-    const shift = 149 * (panEnd.clientY - panStart.clientY) / (bottom - top);
-    axes(174 + shift, 25 + shift);
+    autoAxes();
     const panDelta = (right - left) * 5.25 / 49;
     horizontalWheel(panDelta);
     check(range().includes("26–75 / 100"), "horizontal wheel did not pan selected range");
-    axes(174 + shift, 25 + shift);
+    autoAxes();
     horizontalWheel(-panDelta);
     check(range().includes("21–70 / 100"), "horizontal wheel did not pan back");
-    axes(174 + shift, 25 + shift);
+    autoAxes();
     const wheel = new WheelEvent("wheel", {clientX: rect().left + x(0.5), clientY: rect().top + y(0.25),
       deltaY: 100, cancelable: true});
-    const anchor = (wheel.clientY - rect().top - top) / (bottom - top);
     canvas.dispatchEvent(wheel);
-    axes(174 + shift + 149 * 0.05 * anchor, 25 + shift - 149 * 0.05 * (1 - anchor));
+    autoAxes();
     pointer("pointerdown", x(0.2), y(0.2));
     pointer("pointermove", x(0.8), y(0.8));
     pointer("pointerup", x(0.8), y(0.8));

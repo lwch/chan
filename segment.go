@@ -130,6 +130,11 @@ func hasFeatureFractalBefore(strokes []Stroke, start, before int) bool {
 }
 
 func makeSegments(strokes []Stroke) []Segment {
+	result, _ := segmentState(strokes)
+	return result
+}
+
+func segmentState(strokes []Stroke) ([]Segment, []Segment) {
 	var result []Segment
 	var pending []Segment
 	recovering := false
@@ -200,7 +205,7 @@ func makeSegments(strokes []Stroke) []Segment {
 		start = end + 1
 		minEnd = start + 2
 	}
-	return result
+	return result, pending
 }
 
 type centerSpan struct {

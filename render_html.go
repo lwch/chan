@@ -32,16 +32,16 @@ type htmlPendingSegment struct {
 }
 
 type htmlChart struct {
-	Candles            []htmlCandle        `json:"candles"`
-	Strokes            []Stroke            `json:"strokes"`
-	StrokeMoves        []StrokeStrength    `json:"strokeStrengths"`
-	Divergences        []StrokeDivergence  `json:"strokeDivergences"`
-	Segments           []Segment           `json:"segments"`
-	SegmentMoves       []StrokeStrength    `json:"segmentStrengths"`
-	SegmentDivergences []SegmentDivergence `json:"segmentDivergences"`
-	Centers            []Center            `json:"centers"`
-	StrokeCenters      []StrokeCenter      `json:"strokeCenters"`
-	Pending            *htmlPendingSegment `json:"pending"`
+	Candles            []htmlCandle         `json:"candles"`
+	Strokes            []Stroke             `json:"strokes"`
+	StrokeMoves        []StrokeStrength     `json:"strokeStrengths"`
+	Divergences        []StrokeDivergence   `json:"strokeDivergences"`
+	Segments           []Segment            `json:"segments"`
+	SegmentMoves       []StrokeStrength     `json:"segmentStrengths"`
+	SegmentDivergences []SegmentDivergence  `json:"segmentDivergences"`
+	Centers            []Center             `json:"centers"`
+	StrokeCenters      []StrokeCenter       `json:"strokeCenters"`
+	Pending            []htmlPendingSegment `json:"pending"`
 }
 
 // RenderHTML writes a self-contained, embeddable interactive chart fragment to w.
@@ -81,8 +81,8 @@ func RenderHTML(w io.Writer, candles []Candle, title string) error {
 		data.Candles[i].Low = candle.Low
 		data.Candles[i].Close = candle.Close
 	}
-	if start, end, ok := pendingSegment(result.Strokes, result.Segments); ok {
-		data.Pending = &htmlPendingSegment{Start: start, End: end}
+	for _, pending := range pendingSegments(result.Strokes, result.Segments) {
+		data.Pending = append(data.Pending, htmlPendingSegment{Start: pending.Start, End: pending.End})
 	}
 	encoded, err := json.Marshal(data)
 	if err != nil {

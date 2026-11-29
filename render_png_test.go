@@ -2,6 +2,7 @@ package chanlun
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -9,6 +10,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -453,6 +455,113 @@ func TestPendingSegmentShanghaiTail(t *testing.T) {
 	start, end, ok := pendingSegment(strokes, confirmed)
 	if !ok || start != (Point{3, 3040.69}) || end != (Point{20, 4258.86}) {
 		t.Fatalf("unexpected provisional segment: %v -> %v, ok=%v", start, end, ok)
+	}
+}
+
+func pendingSplitPrices() []float64 {
+	return []float64{
+		2216.96, 1593, 1835.90, 1700, 2077, 1858.01, 1939.50, 1811.01, 1902.18, 1333,
+		1935, 1760, 1887, 1723.97, 1848, 1684.01, 1782.77, 1618, 1800, 1686.48, 1935,
+		1616.25, 1850, 1635, 1749.58, 1555.55, 1749.10, 1680.58, 1739.44, 1634.03,
+		1777.80, 1414.01, 1513.01, 1410.10, 1529.98, 1361.30, 1469, 1245.83, 1910,
+		1478.96, 1667.11, 1488.88, 1579.73, 1400.01, 1657.99, 1462, 1645, 1401.18,
+		1499, 1414, 1538.02, 1322.01, 1568, 1383.20, 1498.07, 1151.01, 1363.35,
+		1270.33, 1338.86, 1228.10, 1489.09,
+	}
+}
+
+func TestPendingSegmentsAfterUnconfirmedSplit(t *testing.T) {
+	prices := pendingSplitPrices()
+	for _, sign := range []float64{1, -1} {
+		values := make([]float64, len(prices))
+		for i, price := range prices {
+			values[i] = sign * price
+		}
+		strokes := strokesFromPrices(values...)
+		segments := makeSegments(strokes)
+		if len(segments) == 0 || segments[len(segments)-1].End.Price != sign*1245.83 {
+			t.Fatalf("sign %v: unexpected confirmed segments: %+v", sign, segments)
+		}
+		pending := pendingSegments(strokes, segments)
+		if len(pending) != 2 || pending[0].Start.Price != sign*1245.83 ||
+			pending[0].End.Price != sign*1910 || pending[1].Start != pending[0].End ||
+			pending[1].End.Price != sign*1151.01 {
+			t.Fatalf("sign %v: missing provisional split and lower extreme: %+v", sign, pending)
+		}
+		confirmed := makeSegments(strokesFromPrices(append(values, sign*1400, sign*1450, sign*1350)...))
+		if len(confirmed) < len(segments)+2 ||
+			confirmed[len(segments)].End.Price != sign*1910 ||
+			confirmed[len(segments)+1].End.Price != sign*1151.01 {
+			t.Fatalf("sign %v: split not confirmed after reverse fractal: %+v", sign, confirmed)
+		}
+	}
+}
+
+func TestRenderPendingSplit(t *testing.T) {
+	turns := pendingSplitPrices()
+	prices := []float64{turns[0] - 1, turns[0]}
+	for i := 1; i < len(turns); i++ {
+		for step := 1; step <= 4; step++ {
+			prices = append(prices, turns[i-1]+(turns[i]-turns[i-1])*float64(step)/4)
+		}
+	}
+	prices = append(prices, turns[len(turns)-1]-1)
+	candles := make([]Candle, len(prices))
+	low, high := math.Inf(1), math.Inf(-1)
+	for i, price := range prices {
+		candles[i] = Candle{Open: price, Close: price, Low: price - 0.1, High: price + 0.1}
+		low, high = math.Min(low, candles[i].Low), math.Max(high, candles[i].High)
+	}
+	var html bytes.Buffer
+	if err := RenderHTML(&html, candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "const data = "
+	text := html.String()
+	start := strings.Index(text, prefix)
+	if start < 0 {
+		t.Fatal("missing chart data")
+	}
+	text = text[start+len(prefix):]
+	end := strings.Index(text, ";\n")
+	if end < 0 {
+		t.Fatal("missing chart data terminator")
+	}
+	var data htmlChart
+	if err := json.Unmarshal([]byte(text[:end]), &data); err != nil {
+		t.Fatal(err)
+	}
+	if len(data.Pending) != 2 || data.Pending[0].Start.Price != 1245.83-0.1 ||
+		data.Pending[0].End.Price != 1910+0.1 || data.Pending[1].Start != data.Pending[0].End ||
+		data.Pending[1].End.Price != 1151.01-0.1 {
+		t.Fatalf("incorrect HTML pending segments: %+v", data.Pending)
+	}
+	var output bytes.Buffer
+	if err := RenderPNG(&output, candles, 1600, 900); err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(&output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := data.Pending[1]
+	x := func(p Point) float64 { return 90 + float64(p.Index)*1480/float64(len(candles)-1) }
+	y := func(p Point) float64 { return 45 + (high-p.Price)*600/(high-low) }
+	matches := 0
+	for i := 10; i <= 90; i++ {
+		fraction := float64(i) / 100
+		px := int(math.Round(x(pending.Start)*(1-fraction) + x(pending.End)*fraction))
+		py := int(math.Round(y(pending.Start)*(1-fraction) + y(pending.End)*fraction))
+		for dy := -2; dy <= 2; dy++ {
+			for dx := -2; dx <= 2; dx++ {
+				if color.RGBAModel.Convert(img.At(px+dx, py+dy)) == chartPending {
+					matches++
+				}
+			}
+		}
+	}
+	if matches < 10 {
+		t.Fatalf("missing PNG provisional line: %d matching pixels", matches)
 	}
 }
 

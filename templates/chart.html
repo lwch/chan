@@ -162,7 +162,7 @@
   const strokeSwitch = element("strokes");
   const sceneColors = ["bg", "text", "grid", "center-fill", "center", "stroke-center-fill",
     "stroke-center", "up", "down", "flat", "stroke", "segment", "pending"];
-  const state = { first: 0, end: candles.length, hover: -1, drag: null, prices: null };
+  const state = { first: 0, end: candles.length, hover: -1, drag: null };
   const dates = candles.map(c => /^(?!0000)\d{4}-\d{2}-\d{2}/.test(c.date) ?
     Date.parse(c.date.slice(0, 10) + "T00:00:00Z") : NaN);
   const hasCalendar = dates.every((date, i) => Number.isFinite(date) && (i === 0 || date >= dates[i - 1]));
@@ -182,11 +182,6 @@
     dateStart.disabled = dateEnd.disabled = dateToggle.disabled = true;
     for (const button of datePresets) button.disabled = true;
     element("date-unavailable").textContent = "日期缺失或未按顺序排列，无法选择日期范围。";
-  }
-  let allLow = Infinity, allHigh = -Infinity;
-  for (const candle of candles) {
-    allLow = Math.min(allLow, candle.Low);
-    allHigh = Math.max(allHigh, candle.High);
   }
   let plot = null;
   let scheduled = false;
@@ -283,10 +278,6 @@
       low = Math.min(low, candles[i].Low);
       high = Math.max(high, candles[i].High);
     }
-    if (state.prices) {
-      low = state.prices.low;
-      high = state.prices.high;
-    }
     ctx.font = "12px ChartChinese, sans-serif";
     const prices = priceLabels(high, low);
     const labelWidth = Math.max(...prices.map(label => ctx.measureText(label).width));
@@ -360,9 +351,9 @@
       strokeLine(xAt(segment.Start.Index), yAt(segment.Start.Price),
         xAt(segment.End.Index), yAt(segment.End.Price), color("segment"));
     }
-    if (data.pending) {
-      strokeLine(xAt(data.pending.Start.Index), yAt(data.pending.Start.Price),
-        xAt(data.pending.End.Index), yAt(data.pending.End.Price), color("pending"), true);
+    for (const pending of data.pending || []) {
+      strokeLine(xAt(pending.Start.Index), yAt(pending.Start.Price),
+        xAt(pending.End.Index), yAt(pending.End.Price), color("pending"), true);
     }
     ctx.restore();
     function drawStrengthBars(strengths, strengthTop, strengthBottom, label, divergenceEnds) {
@@ -562,21 +553,13 @@
     clearHover();
     invalidate();
   }
-  function zoom(factor, anchor, priceAnchor = 0.5, wheelCount = null) {
+  function zoom(factor, anchor, wheelCount = null) {
     const count = state.end - state.first;
     let next = Math.round(wheelCount === null ? count * factor : wheelCount);
     if (wheelCount === null && factor < 1 && count > 1) next = Math.min(next, count - 1);
     if (wheelCount === null && factor > 1 && count < candles.length) next = Math.max(next, count + 1);
     next = clamp(next, 1, candles.length);
     const position = state.first + anchor * (count - 1);
-    if (state.prices) {
-      const { low, high } = state.prices;
-      const change = (high / 2 - low / 2) * (factor - 1);
-      const newLow = clamp(low - change * (2 * (1 - priceAnchor)), -Number.MAX_VALUE, Number.MAX_VALUE);
-      const newHigh = clamp(high + change * (2 * priceAnchor), -Number.MAX_VALUE, Number.MAX_VALUE);
-      state.prices = factor > 1 && next === candles.length && newLow <= allLow && newHigh >= allHigh ?
-        null : { low: newLow, high: newHigh };
-    }
     setWindow(Math.round(position - anchor * (next - 1)), next, anchor);
   }
   element("zoom-in").addEventListener("click", () => zoom(0.7, 0.5));
@@ -590,7 +573,6 @@
     invalidate();
   });
   element("reset").addEventListener("click", () => {
-    state.prices = null;
     setWindow(0, candles.length);
   });
   function applyDates() {
@@ -607,7 +589,6 @@
       dateError.textContent = "所选日期范围内没有数据。";
       return;
     }
-    state.prices = null;
     setWindow(first, last - first + 1);
   }
   dateStart.addEventListener("change", applyDates);
@@ -635,7 +616,6 @@
       const cutoff = preset === "all" ? dates[0] :
         preset === "200d" ? last200Days() : addMonths(dates[dates.length - 1], -Number(preset));
       const first = dates.findIndex(date => date >= cutoff);
-      state.prices = null;
       setWindow(first, candles.length - first, 1);
       button.setAttribute("aria-pressed", "true");
       setDatePanelOpen(false);
@@ -671,12 +651,11 @@
     }
     if (event.deltaY === 0) return;
     const rect = canvas.getBoundingClientRect();
-    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    const x = event.clientX - rect.left;
     const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? plot.bottom - plot.top : 1);
     const factor = Math.exp(clamp(pixels, -1000, 1000) * Math.log(1.05) / 100);
     const count = clamp((wheelZoomCount ?? (state.end - state.first)) * factor, 1, candles.length);
-    zoom(factor, clamp((x - plot.left) / (plot.right - plot.left), 0, 1),
-      clamp((y - plot.top) / (plot.bottom - plot.top), 0, 1), count);
+    zoom(factor, clamp((x - plot.left) / (plot.right - plot.left), 0, 1), count);
     wheelZoomCount = Math.round(count) < state.end - state.first ? state.end - state.first : count;
   }, { passive: false });
   canvas.addEventListener("pointerdown", event => {
@@ -689,9 +668,8 @@
     clearHover();
     if (event.shiftKey) {
       state.drag = {
-        mode: "pan", pointerId: event.pointerId, x: event.clientX, y: event.clientY,
-        first: state.first, count: state.end - state.first,
-        low: plot.low, high: plot.high, prices: state.prices
+        mode: "pan", pointerId: event.pointerId, x: event.clientX,
+        first: state.first, count: state.end - state.first
       };
     } else {
       state.drag = { mode: "select", pointerId: event.pointerId, x, y, currentX: x, currentY: y };
@@ -706,14 +684,6 @@
       if (state.drag.mode === "pan") {
         const drag = state.drag;
         const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (plot.right - plot.left));
-        const dy = (event.clientY - drag.y) / (plot.bottom - plot.top);
-        if (dy !== 0 && drag.high !== drag.low) {
-          const shift = (drag.high / 2 - drag.low / 2) * dy * 2;
-          const low = drag.low + shift, high = drag.high + shift;
-          if (Number.isFinite(low) && Number.isFinite(high)) state.prices = { low, high };
-        } else {
-          state.prices = drag.prices;
-        }
         setWindow(drag.first - delta, drag.count);
       } else {
         const rect = canvas.getBoundingClientRect();
@@ -755,7 +725,6 @@
         const indexAt = x => state.first + Math.round((x - plot.left) * (state.end - state.first - 1) / (plot.right - plot.left));
         const first = indexAt(Math.min(drag.x, endX));
         const last = indexAt(Math.max(drag.x, endX));
-        state.prices = null;
         state.drag = null;
         setWindow(first, last - first + 1);
         return;
