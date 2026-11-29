@@ -261,7 +261,9 @@ window.addEventListener("load", () => {
   const root = document.querySelector(".chanlun-chart"), canvas = root.querySelector("canvas");
   const data = JSON.parse(root.querySelector('[data-role="chart-data"]').textContent);
   const first = data.candles.findIndex(c => c.date.startsWith(root.querySelector('[data-role="date-start"]').value));
-  const x = index => window.plotLeft + (index - first) * (canvas.clientWidth - 10 - window.plotLeft) / (data.candles.length - first - 1);
+  const width = canvas.clientWidth - 10 - window.plotLeft;
+  const leftInset = first === 0 ? Math.min(24, width / 4) : 0, rightInset = Math.min(8, width / 4);
+  const x = index => window.plotLeft + leftInset + (index - first) * (width - leftInset - rightInset) / (data.candles.length - first - 1);
   const candles = data.candles.slice(first), max = Math.max(...candles.map(c => c.High)), min = Math.min(...candles.map(c => c.Low));
   const height = canvas.clientHeight, area = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
   const y = price => 16 + (max - price) / (max - min) * (height - 38 - 2 * area - 16);
@@ -418,10 +420,12 @@ window.addEventListener("load", () => {
   const data = JSON.parse(root.querySelector('[data-role="chart-data"]').textContent);
   const segmentPanel = window.panels.find(panel => panel.text === "线段");
   const strokePanel = window.panels.find(panel => panel.text === "笔");
+  const width = canvas.clientWidth - 10 - window.plotLeft;
+  const leftInset = Math.min(24, width / 4), rightInset = Math.min(8, width / 4);
   const segmentsShown = segmentPanel && strokePanel && segmentPanel.y < strokePanel.y &&
     data.segmentStrengths.length === data.segments.length &&
     data.segmentStrengths.every(segment => {
-      const x = Math.round(window.plotLeft + segment.End.Index * (canvas.clientWidth - 10 - window.plotLeft) / (data.candles.length - 1));
+      const x = Math.round(window.plotLeft + leftInset + segment.End.Index * (width - leftInset - rightInset) / (data.candles.length - 1));
       return window.rects.some(rect => x === rect.x + Math.floor(rect.w / 2) &&
         rect.y > segmentPanel.y - canvas.clientHeight * 0.1 && rect.y + rect.h < strokePanel.y);
     });
@@ -634,12 +638,22 @@ window.axisColor = "";
 window.plotLeft = new WeakMap();
 window.dateTicks = new WeakMap();
 window.strokeStyles = new WeakMap();
+window.candleBodies = new WeakMap();
 const originalTransform = CanvasRenderingContext2D.prototype.setTransform;
 CanvasRenderingContext2D.prototype.setTransform = function(...args) {
   window.axisTicks = [];
   window.dateTicks.set(this.canvas, []);
   window.strokeStyles.set(this.canvas, new Map());
+  if (this.canvas.matches('[data-role="chart"]')) window.candleBodies.set(this.canvas, []);
   return originalTransform.apply(this, args);
+};
+const originalFillRect = CanvasRenderingContext2D.prototype.fillRect;
+CanvasRenderingContext2D.prototype.fillRect = function(x, y, width, height, ...args) {
+  const bars = window.candleBodies.get(this.canvas);
+  if (bars && (this.fillStyle === "#cd2b2b" || this.fillStyle === "rgb(205, 43, 43)")) {
+    bars.push({x, y, width, height});
+  }
+  return originalFillRect.call(this, x, y, width, height, ...args);
 };
 const originalStroke = CanvasRenderingContext2D.prototype.stroke;
 CanvasRenderingContext2D.prototype.stroke = function(...args) {
@@ -719,7 +733,8 @@ window.addEventListener("load", () => {
     const height = canvas.clientHeight;
     const strengthHeight = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
     const left = 64, right = canvas.clientWidth - 10, top = 16, bottom = height - 38 - strengthHeight;
-    const x = t => left + t * (right - left), y = t => top + t * (bottom - top);
+    const leftInset = Math.min(24, (right - left) / 4), rightInset = Math.min(8, (right - left) / 4);
+    const x = t => left + leftInset + t * (right - left - leftInset - rightInset), y = t => top + t * (bottom - top);
     const pointer = (kind, px, py, shiftKey = false) => {
       const event = new PointerEvent(kind, {pointerId: 1, button: 0, clientX: rect().left + px,
         clientY: rect().top + py, shiftKey, bubbles: true});
@@ -743,6 +758,17 @@ window.addEventListener("load", () => {
       check(match, "unexpected range: " + range());
       return Number(match[2]) - Number(match[1]) + 1;
     };
+    const checkEdgeMargins = (leftEdge, rightEdge) => {
+      const count = visibleCount();
+      const bars = window.candleBodies.get(canvas);
+      check(bars && bars.length >= count, "candle bodies were not captured");
+      const first = bars[0], last = bars[count - 1];
+      const left = window.plotLeft.get(canvas), right = canvas.clientWidth - 10;
+      if (leftEdge) check(first.x >= left + 18, "leftmost candle has no left margin: " + first.x);
+      else check(Math.abs(first.x + first.width / 2 - left) <= 1, "unexpected left margin: " + first.x);
+      if (rightEdge) check(last.x + last.width <= right - 2, "rightmost candle has no right margin: " + (last.x + last.width));
+      else check(Math.abs(last.x + last.width / 2 - right) <= 1, "unexpected right margin: " + (last.x + last.width));
+    };
     const axes = (high, low) => check(window.axisTicks.length === 5 &&
       Math.abs(window.axisTicks[0] - high) < 0.0001 && Math.abs(window.axisTicks[4] - low) < 0.0001,
       "unexpected price axis: " + window.axisTicks.join(","));
@@ -752,6 +778,32 @@ window.addEventListener("load", () => {
       axes(100 + Number(match[2]) - 1, Number(match[1]) - 1);
     };
     canvas.setPointerCapture = () => {};
+    checkEdgeMargins(true, true);
+    element("zoom-in").click();
+    checkEdgeMargins(false, false);
+    horizontalWheel(10000);
+    check(range().includes("31–100 / 100"), "could not pan to the right boundary: " + range());
+    checkEdgeMargins(false, true);
+    pointer("pointermove", right - 1, y(0.5));
+    check(element("tooltip").textContent.includes("2024-04-09"), "right margin hover missed last candle");
+    horizontalWheel(-10000);
+    check(range().includes("1–70 / 100"), "could not pan to the left boundary: " + range());
+    checkEdgeMargins(true, false);
+    pointer("pointermove", left + 1, y(0.5));
+    check(element("tooltip").textContent.includes("2024-01-01"), "left margin hover missed first candle");
+    horizontalWheel(100);
+    check(!range().startsWith("1–") && !range().includes("–100 /"), "did not pan away from left boundary: " + range());
+    checkEdgeMargins(false, false);
+    horizontalWheel(10000);
+    pointer("pointerdown", x(0.5), y(0.5));
+    pointer("pointermove", x(0.6), y(0.5));
+    check(!range().includes("–100 /"), "drag did not leave right boundary: " + range());
+    checkEdgeMargins(false, false);
+    pointer("pointermove", x(0.5), y(0.5));
+    check(range().includes("31–100 / 100"), "drag did not return to right boundary: " + range());
+    checkEdgeMargins(false, true);
+    pointer("pointerup", x(0.6), y(0.5));
+    element("reset").click();
     check(range().includes("1–100 / 100"), "initial range");
     axes(199, 0);
     check(element("date-start").value === "2024-01-01" && element("date-end").value === "2024-04-09",
@@ -895,7 +947,11 @@ window.addEventListener("load", () => {
     check(getComputedStyle(canvas).touchAction === "none", "touch gestures are not captured");
     const touchX = fraction => {
       const plotLeft = window.plotLeft.get(canvas);
-      return plotLeft + fraction * (canvas.clientWidth - 10 - plotLeft);
+      const width = canvas.clientWidth - 10 - plotLeft;
+      const match = range().match(/(\d+)–(\d+) \/ 100/);
+      const leftInset = Number(match[1]) === 1 ? Math.min(24, width / 4) : 0;
+      const rightInset = Number(match[2]) === 100 ? Math.min(8, width / 4) : 0;
+      return plotLeft + leftInset + fraction * (width - leftInset - rightInset);
     };
     const touch = (kind, id, px, py) => {
       canvas.dispatchEvent(new PointerEvent(kind, {pointerId: id, pointerType: "touch", button: 0,
@@ -932,24 +988,27 @@ window.addEventListener("load", () => {
     touch("pointerup", 12, touchX(0.5), y(0.5));
     check(element("tooltip").hidden, "two-finger gesture incorrectly displayed candle details");
     element("reset").click();
-    touch("pointerdown", 11, touchX(0.2), y(0.5));
-    touch("pointerdown", 12, touchX(0.4), y(0.5));
-    touch("pointermove", 11, touchX(0.1), y(0.5));
-    touch("pointermove", 12, touchX(0.5), y(0.5));
+    const pinchStartX = [touchX(0.2), touchX(0.4)];
+    const pinchMoveX = [touchX(0.1), touchX(0.5)];
+    touch("pointerdown", 11, pinchStartX[0], y(0.5));
+    touch("pointerdown", 12, pinchStartX[1], y(0.5));
+    touch("pointermove", 11, pinchMoveX[0], y(0.5));
+    touch("pointermove", 12, pinchMoveX[1], y(0.5));
     check(range().includes("16–65 / 100") && range(roots[1]).includes("1–100 / 100"),
       "pinch out did not zoom around the midpoint or changed another chart: " + range());
     autoAxes();
-    touch("pointermove", 11, touchX(0.2), y(0.5));
-    touch("pointermove", 12, touchX(0.4), y(0.5));
+    touch("pointermove", 11, pinchStartX[0], y(0.5));
+    touch("pointermove", 12, pinchStartX[1], y(0.5));
     check(range().includes("1–100 / 100"), "pinch in did not zoom out: " + range());
-    touch("pointermove", 11, touchX(0.1), y(0.5));
-    touch("pointermove", 12, touchX(0.5), y(0.5));
-    touch("pointerup", 11, touchX(0.1), y(0.5));
-    touch("lostpointercapture", 11, touchX(0.1), y(0.5));
+    touch("pointermove", 11, pinchMoveX[0], y(0.5));
+    touch("pointermove", 12, pinchMoveX[1], y(0.5));
+    touch("pointerup", 11, pinchMoveX[0], y(0.5));
+    touch("lostpointercapture", 11, pinchMoveX[0], y(0.5));
     check(range().includes("16–65 / 100"), "lifting a finger changed zoom");
-    touch("pointermove", 12, touchX(0.4), y(0.5));
+    const remainingX = pinchMoveX[1] - (canvas.clientWidth - 10 - window.plotLeft.get(canvas)) * 0.1;
+    touch("pointermove", 12, remainingX, y(0.5));
     check(range().includes("21–70 / 100"), "remaining finger did not pan smoothly: " + range());
-    touch("pointerup", 12, touchX(0.4), y(0.5));
+    touch("pointerup", 12, remainingX, y(0.5));
     touch("pointermove", 12, touchX(0.2), y(0.5));
     check(range().includes("21–70 / 100"), "touch continued after release");
     touch("pointerdown", 11, touchX(0.3), y(0.5));
@@ -1043,9 +1102,9 @@ window.addEventListener("load", () => {
     check(range().includes("26–75 / 100"), "Escape did not stop dragging");
     applyDates("2024-02-01", "2024-03-01");
     check(range().includes("32–61 / 100"), "February minimum range: " + range());
-    pointer("pointerdown", x(0.9), y(0.5));
-    pointer("pointermove", x(-0.1), y(0.5));
-    pointer("pointerup", x(-0.1), y(0.5));
+    pointer("pointerdown", left + 0.9 * (right - left), y(0.5));
+    pointer("pointermove", left - 0.1 * (right - left), y(0.5));
+    pointer("pointerup", left - 0.1 * (right - left), y(0.5));
     check(range().includes("61–90 / 100"), "drag changed zoom across months: " + range());
     element("reset").click();
     pointer("pointermove", x(0.5), y(0.5));

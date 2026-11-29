@@ -236,8 +236,19 @@ function initializeChart(root) {
   }
   function xAt(index) {
     const count = state.end - state.first;
-    return count === 1 ? (plot.left + plot.right) / 2 + (index - state.first) * (plot.right - plot.left) :
-      plot.left + (index - state.first) * (plot.right - plot.left) / (count - 1);
+    const bounds = horizontalBounds();
+    const width = Math.max(1, bounds.right - bounds.left);
+    return count === 1 ? (bounds.left + bounds.right) / 2 + (index - state.first) * width :
+      bounds.left + (index - state.first) * width / (count - 1);
+  }
+  function horizontalBounds(first = state.first, end = state.end) {
+    const width = Math.max(0, plot.right - plot.left);
+    const leftInset = Math.min(24, width / 4);
+    const rightInset = Math.min(8, width / 4);
+    return {
+      left: plot.left + (first === 0 ? leftInset : 0),
+      right: plot.right - (end === candles.length ? rightInset : 0)
+    };
   }
   function yAt(price) {
     if (plot.high === plot.low) {
@@ -637,7 +648,8 @@ function initializeChart(root) {
       const pixels = event.deltaX * (event.deltaMode === 1 ? 16 :
         event.deltaMode === 2 ? canvas.clientWidth : 1);
       const count = state.end - state.first;
-      wheelPanOffset += pixels * count / (plot.right - plot.left);
+      const bounds = horizontalBounds();
+      wheelPanOffset += pixels * count / (bounds.right - bounds.left);
       const shift = Math.round(wheelPanOffset);
       if (!shift) return;
       const first = clamp(state.first + shift, 0, candles.length - count);
@@ -657,7 +669,8 @@ function initializeChart(root) {
     const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? plot.bottom - plot.top : 1);
     const factor = Math.exp(clamp(pixels, -1000, 1000) * Math.log(1.05) / 100);
     const count = clamp((wheelZoomCount ?? (state.end - state.first)) * factor, 1, candles.length);
-    zoom(factor, clamp((x - plot.left) / (plot.right - plot.left), 0, 1), count);
+    const bounds = horizontalBounds();
+    zoom(factor, clamp((x - bounds.left) / (bounds.right - bounds.left), 0, 1), count);
     wheelZoomCount = Math.round(count) < state.end - state.first ? state.end - state.first : count;
   }, { passive: false });
   canvas.addEventListener("pointerdown", event => {
@@ -671,11 +684,12 @@ function initializeChart(root) {
       if (event.pointerType !== "touch" || drag.pointerType !== "touch" || drag.pinch ||
           event.pointerId === drag.pointerId) return;
       const distance = Math.hypot(event.clientX - drag.currentX, event.clientY - drag.currentY);
-      const anchor = clamp(((event.clientX + drag.currentX) / 2 - rect.left - plot.left) /
-        (plot.right - plot.left), 0, 1);
+      const bounds = horizontalBounds();
+      const anchor = clamp(((event.clientX + drag.currentX) / 2 - rect.left - bounds.left) /
+        (bounds.right - bounds.left), 0, 1);
       drag.pinch = {
         pointerId: event.pointerId, x: event.clientX, y: event.clientY,
-        distance, count: state.end - state.first,
+        distance, count: state.end - state.first, bounds,
         position: state.first + anchor * (state.end - state.first - 1)
       };
       canvas.setPointerCapture(event.pointerId);
@@ -707,8 +721,9 @@ function initializeChart(root) {
         const distance = Math.hypot(pinch.x - drag.currentX, pinch.y - drag.currentY);
         if (distance < 1) return;
         const rect = canvas.getBoundingClientRect();
-        const anchor = clamp(((pinch.x + drag.currentX) / 2 - rect.left - plot.left) /
-          (plot.right - plot.left), 0, 1);
+        const bounds = pinch.bounds;
+        const anchor = clamp(((pinch.x + drag.currentX) / 2 - rect.left - bounds.left) /
+          (bounds.right - bounds.left), 0, 1);
         if (pinch.distance < 1) {
           pinch.distance = distance;
           pinch.position = state.first + anchor * (state.end - state.first - 1);
@@ -725,7 +740,8 @@ function initializeChart(root) {
         if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 5) return;
         drag.moved = true;
       }
-      const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (plot.right - plot.left));
+      const bounds = horizontalBounds(drag.first, drag.first + drag.count);
+      const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (bounds.right - bounds.left));
       const first = clamp(drag.first - delta, 0, candles.length - drag.count);
       if (first !== state.first) setWindow(first, drag.count, 0.5, false);
       return;
@@ -739,7 +755,8 @@ function initializeChart(root) {
     if (x < plot.left || x > plot.right || y < plot.top || y > plot.bottom) {
       clearHover();
     } else {
-      const fraction = (x - plot.left) / (plot.right - plot.left);
+      const bounds = horizontalBounds();
+      const fraction = clamp((x - bounds.left) / (bounds.right - bounds.left), 0, 1);
       state.hover = state.first + Math.round(fraction * (state.end - state.first - 1));
       const c = candles[state.hover];
       const label = dateLabel(state.hover);
@@ -747,8 +764,8 @@ function initializeChart(root) {
       detail.textContent = `${label} ${values.join(" ")}`;
       tooltip.textContent = [label, ...values].join("\n");
       tooltip.hidden = false;
-      const bounds = chart.getBoundingClientRect();
-      const px = event.clientX - bounds.left, py = event.clientY - bounds.top;
+      const chartBounds = chart.getBoundingClientRect();
+      const px = event.clientX - chartBounds.left, py = event.clientY - chartBounds.top;
       const left = px + 12 + tooltip.offsetWidth <= chart.clientWidth ? px + 12 : px - tooltip.offsetWidth - 12;
       const top = py + 12 + tooltip.offsetHeight <= chart.clientHeight ? py + 12 : py - tooltip.offsetHeight - 12;
       tooltip.style.left = chart.scrollLeft + clamp(left, 0, Math.max(0, chart.clientWidth - tooltip.offsetWidth)) + "px";

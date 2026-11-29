@@ -332,9 +332,11 @@ window.addEventListener("load", () => {
   const height = canvas.clientHeight;
   const area = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
   const segmentBottom = height - 38 - 2 * area + 24 + area - 8;
+  const width = canvas.clientWidth - 10 - window.plotLeft;
+  const leftInset = first === 0 ? Math.min(24, width / 4) : 0, rightInset = Math.min(8, width / 4);
   const visible = data.segmentDivergences.filter(d => d.End.Index >= first);
   const found = visible.some(d => {
-    const x = Math.round(window.plotLeft + (d.End.Index - first) * (canvas.clientWidth - 10 - window.plotLeft) / (count - 1));
+    const x = Math.round(window.plotLeft + leftInset + (d.End.Index - first) * (width - leftInset - rightInset) / (count - 1));
     return window.bars.some(bar => x === bar.x + Math.floor(bar.w / 2) &&
       Math.abs(bar.y + bar.h - segmentBottom) < 0.1 &&
       window.marks.some(mark => Math.abs(mark.x - x) < 0.1 && Math.abs(mark.y - (bar.y - 17)) < 0.1) &&
