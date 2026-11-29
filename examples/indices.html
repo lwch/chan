@@ -13,7 +13,7 @@
   --chart-stroke: #617d93; --chart-segment: #235bd2; --chart-center: #ca8b00; --chart-stroke-center: #0087a5;
   --chart-pending: #8c32b4; --chart-crosshair: #777;
   --chart-center-fill: rgba(255,189,30,0.15); --chart-stroke-center-fill: rgba(55,170,205,0.14);
-  --chart-selection: rgba(35,91,210,0.15); --chart-tooltip: rgba(255,255,255,0.96);
+  --chart-tooltip: rgba(255,255,255,0.96);
   color: var(--chart-text); font: 14px/1.5 ChartChinese, sans-serif;
 }
 .chanlun-chart.is-dark {
@@ -24,7 +24,7 @@
   --chart-stroke: #b6c7d6; --chart-segment: #78a7ff; --chart-center: #f5bb48; --chart-stroke-center: #5dd2e9;
   --chart-pending: #d99af5; --chart-crosshair: #aeb8c4;
   --chart-center-fill: rgba(245,187,72,0.19); --chart-stroke-center-fill: rgba(93,210,233,0.17);
-  --chart-selection: rgba(120,167,255,0.2); --chart-tooltip: rgba(39,49,62,0.98);
+  --chart-tooltip: rgba(39,49,62,0.98);
 }
 .chanlun-chart .chart-container { max-width: 1800px; margin: 16px auto; padding: 0 8px; }
 .chanlun-chart .panel { background: var(--chart-bg); padding: clamp(12px, 2vw, 24px); }
@@ -143,7 +143,7 @@
     <div data-role="tooltip" aria-hidden="true" hidden></div>
   </div>
   <p data-role="detail" aria-live="polite">将鼠标移到图表上查看 K 线数据。</p>
-  <p class="hint">拖动框选放大，Shift+拖动平移；滚轮 ←→ 平移、↑↓ 缩放，重置恢复全部。</p>
+  <p class="hint">拖动平移；滚轮 ↑↓ 缩放，重置恢复全部。</p>
 </div>
 <script type="application/json" data-role="chart-data-template"></script>
 </div>
@@ -200,7 +200,6 @@ function initializeChart(root) {
   let plot = null;
   let scheduled = false;
   let sceneDirty = true, sceneWidth = 0, sceneHeight = 0, sceneScale = 0, scenePalette = "";
-  let wheelPanRemainder = 0;
   let wheelZoomCount = null;
 
   function schedule() {
@@ -506,18 +505,6 @@ function initializeChart(root) {
     if (state.hover >= state.first && state.hover < state.end) {
       strokeLine(xAt(state.hover), plot.top, xAt(state.hover), plot.bottom, color("crosshair"), true);
     }
-    if (state.drag && state.drag.mode === "select") {
-      const drag = state.drag;
-      const x = Math.min(drag.x, drag.currentX), y = Math.min(drag.y, drag.currentY);
-      const w = Math.abs(drag.currentX - drag.x), h = Math.abs(drag.currentY - drag.y);
-      ctx.fillStyle = color("selection");
-      ctx.strokeStyle = color("segment");
-      ctx.lineWidth = 1;
-      ctx.setLineDash([5, 3]);
-      ctx.fillRect(x, y, w, h);
-      ctx.strokeRect(x, y, w, h);
-      ctx.setLineDash([]);
-    }
     ctx.restore();
   }
   function addMonths(value, months) {
@@ -536,12 +523,12 @@ function initializeChart(root) {
   function last200Days() {
     return dates[dates.length - 1] - 199 * 24 * 60 * 60 * 1000;
   }
-  function setWindow(first, count, anchor = 0.5) {
+  function setWindow(first, count, anchor = 0.5, enforceMinimum = true) {
     count = clamp(count, 1, candles.length);
     first = clamp(first, 0, candles.length - count);
     const position = first + anchor * (count - 1);
     const startFor = size => clamp(Math.round(position - anchor * (size - 1)), 0, candles.length - size);
-    if (hasCalendar) {
+    if (enforceMinimum && hasCalendar) {
       let low = count, high = candles.length;
       while (low < high) {
         const mid = Math.floor((low + high) / 2);
@@ -550,7 +537,7 @@ function initializeChart(root) {
         else low = mid + 1;
       }
       count = low;
-    } else {
+    } else if (enforceMinimum) {
       count = Math.max(count, Math.min(20, candles.length));
     }
     state.first = startFor(count);
@@ -562,7 +549,6 @@ function initializeChart(root) {
       dateError.textContent = "";
       for (const button of datePresets) button.setAttribute("aria-pressed", "false");
     }
-    wheelPanRemainder = 0;
     wheelZoomCount = null;
     clearHover();
     invalidate();
@@ -639,31 +625,7 @@ function initializeChart(root) {
   canvas.addEventListener("wheel", event => {
     event.preventDefault();
     if (!plot || state.drag) return;
-    const horizontal = (event.deltaX !== 0 && (event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY))) ||
-      (event.shiftKey && event.deltaY !== 0);
-    if (horizontal) {
-      wheelZoomCount = null;
-      const count = state.end - state.first;
-      const width = plot.right - plot.left;
-      const delta = event.deltaX || event.deltaY;
-      const pixels = delta * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? width : 1);
-      if ((pixels < 0 && state.first === 0) || (pixels > 0 && state.end === candles.length)) {
-        wheelPanRemainder = 0;
-        return;
-      }
-      wheelPanRemainder += pixels * Math.max(count - 1, width / 120) / width;
-      const shift = Math.trunc(wheelPanRemainder);
-      if (shift !== 0) {
-        const next = clamp(state.first + shift, 0, candles.length - count);
-        const remainder = wheelPanRemainder - shift;
-        setWindow(next, count);
-        if (!((shift < 0 && next === 0) || (shift > 0 && next === candles.length - count))) {
-          wheelPanRemainder = remainder;
-        }
-      }
-      return;
-    }
-    if (event.deltaY === 0) return;
+    if (event.shiftKey || event.deltaY === 0 || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? plot.bottom - plot.top : 1);
@@ -677,17 +639,12 @@ function initializeChart(root) {
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
     if (x < plot.left || x > plot.right || y < plot.top || y > plot.bottom) return;
-    wheelPanRemainder = 0;
     wheelZoomCount = null;
     clearHover();
-    if (event.shiftKey) {
-      state.drag = {
-        mode: "pan", pointerId: event.pointerId, x: event.clientX,
-        first: state.first, count: state.end - state.first
-      };
-    } else {
-      state.drag = { mode: "select", pointerId: event.pointerId, x, y, currentX: x, currentY: y };
-    }
+    state.drag = {
+      pointerId: event.pointerId, x: event.clientX,
+      first: state.first, count: state.end - state.first
+    };
     schedule();
     canvas.setPointerCapture(event.pointerId);
   });
@@ -695,16 +652,10 @@ function initializeChart(root) {
     if (!plot) return;
     if (state.drag) {
       if (event.pointerId !== state.drag.pointerId) return;
-      if (state.drag.mode === "pan") {
-        const drag = state.drag;
-        const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (plot.right - plot.left));
-        setWindow(drag.first - delta, drag.count);
-      } else {
-        const rect = canvas.getBoundingClientRect();
-        state.drag.currentX = clamp(event.clientX - rect.left, plot.left, plot.right);
-        state.drag.currentY = clamp(event.clientY - rect.top, plot.top, plot.bottom);
-        schedule();
-      }
+      const drag = state.drag;
+      const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (plot.right - plot.left));
+      const first = clamp(drag.first - delta, 0, candles.length - drag.count);
+      if (first !== state.first) setWindow(first, drag.count, 0.5, false);
       return;
     }
     const rect = canvas.getBoundingClientRect();
@@ -731,19 +682,6 @@ function initializeChart(root) {
   });
   canvas.addEventListener("pointerup", event => {
     if (!state.drag || event.pointerId !== state.drag.pointerId) return;
-    const drag = state.drag;
-    if (drag.mode === "select") {
-      const rect = canvas.getBoundingClientRect();
-      const endX = clamp(event.clientX - rect.left, plot.left, plot.right);
-      if (Math.abs(endX - drag.x) >= 5) {
-        const indexAt = x => state.first + Math.round((x - plot.left) * (state.end - state.first - 1) / (plot.right - plot.left));
-        const first = indexAt(Math.min(drag.x, endX));
-        const last = indexAt(Math.max(drag.x, endX));
-        state.drag = null;
-        setWindow(first, last - first + 1);
-        return;
-      }
-    }
     state.drag = null;
     schedule();
   });

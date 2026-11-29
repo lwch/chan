@@ -495,7 +495,7 @@ window.addEventListener("load", () => {
     }
     const afterCancel = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     check(window.textDraws === 0 && before.every((value, i) => value === afterCancel[i]),
-      "cancelled selection did not restore the cached scene");
+      "cancelled drag did not preserve the cached scene");
     root.style.setProperty("--chart-bg", "#f0e0d0");
     canvas.dispatchEvent(new PointerEvent("pointermove", {
       clientX: rect.left + canvas.clientWidth / 2, clientY: rect.top + canvas.clientHeight / 2
@@ -545,7 +545,7 @@ window.addEventListener("load", () => {
 	}
 }
 
-func TestRenderHTMLBoxSelection(t *testing.T) {
+func TestRenderHTMLInteraction(t *testing.T) {
 	browser := os.Getenv("CHAN_CHROMIUM")
 	if browser == "" {
 		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
@@ -810,13 +810,8 @@ window.addEventListener("load", () => {
     check(element("tooltip").hidden && other("tooltip").hidden &&
       element("detail").textContent.includes("将鼠标移到图表上"), "initial hover state");
     const ctx = canvas.getContext("2d");
-    const pixel = () => Array.from(ctx.getImageData(Math.round(x(0.5)), Math.round(y(0.5)), 1, 1).data).join(",");
-    const before = pixel();
-    pointer("pointerdown", x(0.25), y(0.25));
-    pointer("pointermove", x(0.75), y(0.75));
-    check(pixel() !== before, "selection rectangle not visible");
-    pointer("pointerup", x(0.75), y(0.75));
-    check(range().includes("26–75 / 100"), "selection range: " + range());
+    applyDates("2024-01-26", "2024-03-15");
+    check(range().includes("26–75 / 100"), "date range: " + range());
     axes(174, 25);
     pointer("pointermove", x(0.5), y(0.5));
     const themeSwitch = element("theme");
@@ -856,39 +851,20 @@ window.addEventListener("load", () => {
     themeLabel.click();
     check(!themeSwitch.checked && background() === "255,255,255,255" &&
       window.axisColor === "#2d323a" && range().includes("16–85 / 100"), "light theme restore failed");
-    horizontalWheel(1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
-    check(range().includes("31–100 / 100"), "right wheel did not pan to end: " + range());
-    autoAxes();
-    horizontalWheel(1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
-    check(range().includes("31–100 / 100"), "right boundary changed range");
-    const smallDelta = (right - left) * 0.4 / 69;
-    horizontalWheel(smallDelta);
-    horizontalWheel(smallDelta);
-    horizontalWheel(-smallDelta);
-    horizontalWheel(-smallDelta);
-    horizontalWheel(-smallDelta);
-    check(range().includes("30–99 / 100"), "wheel accumulated past boundary: " + range());
-    horizontalWheel(-1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
-    check(range().includes("1–70 / 100"), "left wheel did not pan to start: " + range());
-    autoAxes();
-    horizontalWheel(0, {deltaY: 1, deltaMode: WheelEvent.DOM_DELTA_PAGE, shiftKey: true});
-    check(range().includes("31–100 / 100"), "Shift wheel did not pan: " + range());
+    for (const [deltaX, options] of [
+      [1, {deltaMode: WheelEvent.DOM_DELTA_PAGE}],
+      [-1, {deltaMode: WheelEvent.DOM_DELTA_PAGE}],
+      [200, {deltaY: 100}],
+      [0, {deltaY: 100, shiftKey: true}],
+      [100, {deltaY: 200, shiftKey: true}],
+    ]) {
+      horizontalWheel(deltaX, options);
+      check(range().includes("16–85 / 100"), "horizontal or Shift wheel changed range: " + range());
+    }
     autoAxes();
     element("reset").click();
-    element("zoom-in").click();
-    horizontalWheel(smallDelta);
-    horizontalWheel(smallDelta);
-    check(range().includes("16–85 / 100"), "fractional wheel moved too early");
-    horizontalWheel(smallDelta);
-    check(range().includes("17–86 / 100"), "fractional wheel movements were lost: " + range());
-    horizontalWheel(-1, {deltaMode: WheelEvent.DOM_DELTA_PAGE});
-    check(range().includes("1–70 / 100"), "left boundary failed");
-    horizontalWheel(3, {deltaMode: WheelEvent.DOM_DELTA_LINE});
-    const lineShift = Math.trunc(48 * 69 / (right - left));
-    check(range().includes((1 + lineShift) + "–" + (70 + lineShift) + " / 100"), "line wheel units ignored");
-    element("reset").click();
-    verticalWheel(-100);
-    check(visibleCount() === 95, "100px wheel zoom should show 95 candles: " + range());
+    verticalWheel(-100, {deltaX: 20});
+    check(visibleCount() === 95, "vertical-dominant wheel zoom should show 95 candles: " + range());
     autoAxes();
     verticalWheel(100);
     check(visibleCount() === 100, "reverse wheel zoom did not restore full range: " + range());
@@ -902,21 +878,13 @@ window.addEventListener("load", () => {
     element("reset").click();
     element("zoom-in").click();
     autoAxes();
-    element("reset").click();
-    pointer("pointerdown", x(0.25), y(0.25));
-    pointer("pointermove", x(0.75), y(0.75));
-    pointer("pointerup", x(0.75), y(0.75));
-    pointer("pointerdown", x(0.5), y(0.5), true);
-    pointer("pointermove", x(0.6), y(0.6), true);
-    pointer("pointerup", x(0.6), y(0.6), true);
-    check(range().includes("21–70 / 100"), "pan range: " + range());
-    autoAxes();
-    const panDelta = (right - left) * 5.25 / 49;
-    horizontalWheel(panDelta);
-    check(range().includes("26–75 / 100"), "horizontal wheel did not pan selected range");
-    autoAxes();
-    horizontalWheel(-panDelta);
-    check(range().includes("21–70 / 100"), "horizontal wheel did not pan back");
+    applyDates("2024-01-26", "2024-03-15");
+    pointer("pointerdown", x(0.5), y(0.5));
+    pointer("pointermove", x(0.6), y(0.6));
+    check(range().includes("21–70 / 100"), "drag did not pan live: " + range());
+    pointer("pointerup", x(0.6), y(0.6));
+    check(range().includes("21–70 / 100") && range(roots[1]).includes("1–100 / 100"),
+      "pan range or chart isolation: " + range());
     autoAxes();
     const wheel = new WheelEvent("wheel", {clientX: rect().left + x(0.5), clientY: rect().top + y(0.25),
       deltaY: 100, cancelable: true});
@@ -932,22 +900,16 @@ window.addEventListener("load", () => {
     element("reset").click();
     check(range().includes("1–100 / 100"), "reset range");
     axes(199, 0);
-    pointer("pointerdown", x(0.75), y(0.9));
-    pointer("pointermove", x(0.25), y(0.7));
-    pointer("pointerup", x(0.25), y(0.7));
-    check(range().includes("26–75 / 100"), "reverse selection: " + range());
-    axes(174, 25);
+    applyDates("2024-01-26", "2024-03-15");
     pointer("pointerdown", x(0.5), y(0.5));
-    pointer("pointerup", x(0.5) + 2, y(0.5) + 2);
-    check(range().includes("26–75 / 100"), "small drag changed range");
-    axes(174, 25);
-    element("reset").click();
-    const singleX = left + (70 - 0.4) * (right - left) / 99;
-    pointer("pointerdown", singleX, y(0.25));
-    pointer("pointermove", singleX + 5.1, y(0.75));
-    pointer("pointerup", singleX + 5.1, y(0.75));
-    check(range().includes("57–86 / 100"), "selection should expand to one calendar month: " + range());
-    axes(185, 56);
+    pointer("pointermove", x(0.4), y(0.7));
+    pointer("pointerup", x(0.4), y(0.7));
+    check(range().includes("31–80 / 100"), "left drag did not pan forward: " + range());
+    autoAxes();
+    pointer("pointerdown", x(0.5), y(0.5), true);
+    pointer("pointermove", x(0.6), y(0.5), true);
+    pointer("pointerup", x(0.6), y(0.5), true);
+    check(range().includes("26–75 / 100"), "Shift drag did not pan: " + range());
     for (let i = 0; i < 10; i++) element("zoom-in").click();
     const minCount = visibleCount();
     for (let i = 0; i < 100; i++) verticalWheel(-100);
@@ -957,25 +919,30 @@ window.addEventListener("load", () => {
     element("zoom-out").click();
     check(visibleCount() > minCount, "zoom out from minimum failed");
     autoAxes();
-    element("reset").click();
-    pointer("pointerdown", x(0), y(0.5));
-    pointer("pointerup", x(0) + 6, y(0.5));
-    check(range().includes("1–32 / 100"), "minimum near start: " + range());
-    element("reset").click();
-    pointer("pointerdown", x(1) - 6, y(0.5));
-    pointer("pointerup", x(1), y(0.5));
-    check(range().includes("69–100 / 100"), "minimum near end: " + range());
-    element("reset").click();
-    pointer("pointerdown", x(0.25), y(0.25));
-    pointer("pointermove", x(0.75), y(0.75));
-    pointer("pointercancel", x(0.75), y(0.75));
-    check(range().includes("1–100 / 100"), "cancel changed range");
-    axes(199, 0);
-    pointer("pointerdown", x(0.25), y(0.25));
-    pointer("pointermove", right + 100, bottom + 100);
-    pointer("pointerup", right + 100, bottom + 100);
-    check(range().includes("26–100 / 100"), "clipped selection: " + range());
-    axes(199, 25);
+    applyDates("2024-01-26", "2024-03-15");
+    pointer("pointerdown", x(0.5), y(0.5));
+    pointer("pointermove", right + 1000, bottom + 100);
+    check(range().includes("1–50 / 100"), "right drag did not clamp at start: " + range());
+    pointer("pointermove", left - 1000, y(0.5));
+    check(range().includes("51–100 / 100"), "left drag did not clamp at end: " + range());
+    pointer("pointercancel", left - 1000, y(0.5));
+    pointer("pointermove", x(0.5), y(0.5));
+    check(range().includes("51–100 / 100"), "cancel did not stop dragging");
+    autoAxes();
+    applyDates("2024-01-26", "2024-03-15");
+    pointer("pointerdown", x(0.5), y(0.5));
+    canvas.dispatchEvent(new PointerEvent("pointermove", {pointerId: 2, clientX: rect().left + x(0.1),
+      clientY: rect().top + y(0.5), bubbles: true}));
+    check(range().includes("26–75 / 100"), "another pointer moved the chart");
+    document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+    pointer("pointermove", x(0.1), y(0.5));
+    check(range().includes("26–75 / 100"), "Escape did not stop dragging");
+    applyDates("2024-02-01", "2024-03-01");
+    check(range().includes("32–61 / 100"), "February minimum range: " + range());
+    pointer("pointerdown", x(0.9), y(0.5));
+    pointer("pointermove", x(-0.1), y(0.5));
+    pointer("pointerup", x(-0.1), y(0.5));
+    check(range().includes("61–90 / 100"), "drag changed zoom across months: " + range());
     element("reset").click();
     pointer("pointermove", x(0.5), y(0.5));
     const detail = element("tooltip");
@@ -996,10 +963,10 @@ window.addEventListener("load", () => {
     pointer("pointermove", x(0.5), y(0.5));
     pointer("pointerdown", x(0.25), y(0.5));
     check(detail.hidden && element("detail").textContent.includes("将鼠标移到图表上"),
-      "hover state remains while selecting");
+      "hover state remains while dragging");
     pointer("pointerup", x(0.75), y(0.5));
-    check(range().includes("26–75 / 100"), "horizontal selection: " + range());
-    axes(174, 25);
+    check(range().includes("1–100 / 100"), "drag unexpectedly zoomed full range: " + range());
+    axes(199, 0);
     element("reset").click();
     pointer("pointerdown", x(0.5), y(0.5), true);
     pointer("pointermove", x(0.5), y(0.6), true);
@@ -1072,17 +1039,18 @@ window.addEventListener("load", () => {
     check(trading.querySelector('[data-role="date-error"]').textContent &&
       labels(trading)[0] === "2024-02-05" && labels(trading).at(-1) === "2024-03-08",
       "range containing no trading days changed the chart");
-    trading.querySelector('[data-role="reset"]').click();
+    for (let i = 0; i < 20; i++) trading.querySelector('[data-role="zoom-in"]').click();
     const tradingRect = tradingCanvas.getBoundingClientRect();
     tradingCanvas.setPointerCapture = () => {};
+    const tradingDates = JSON.parse(trading.querySelector('[data-role="chart-data"]').textContent).candles.map(c => c.date.slice(0, 10));
+    const tradingCount = () => tradingDates.indexOf(labels(trading).at(-1)) - tradingDates.indexOf(labels(trading)[0]) + 1;
+    const countBeforeDrag = tradingCount();
     for (const kind of ["pointerdown", "pointermove", "pointerup"]) {
-      const px = kind === "pointerdown" ? tradingCanvas.clientWidth - 26 : tradingCanvas.clientWidth - 18;
+      const px = kind === "pointerdown" ? 300 : 180;
       tradingCanvas.dispatchEvent(new PointerEvent(kind, {pointerId: 2, button: 0,
         clientX: tradingRect.left + px, clientY: tradingRect.top + 100, bubbles: true}));
     }
-    const tradingTicks = labels(trading);
-    check(tradingTicks[0] === "2024-02-29" && tradingTicks[tradingTicks.length - 1] === "2024-03-29",
-      "trading-day range did not cover a calendar month: " + tradingTicks);
+    check(tradingCount() === countBeforeDrag, "drag changed zoom at the calendar minimum: " + labels(trading));
     const short = roots[6];
     check(short.querySelector('[data-role="title"]').hidden &&
       Math.abs(short.querySelector('[data-role="date-toggle"]').getBoundingClientRect().right - headingRight(short)) < 1,
