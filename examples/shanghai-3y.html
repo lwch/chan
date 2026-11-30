@@ -760,7 +760,11 @@ function initializeChart(root) {
       state.hover = state.first + Math.round(fraction * (state.end - state.first - 1));
       const c = candles[state.hover];
       const label = dateLabel(state.hover);
-      const values = [`开 ${c.Open}`, `高 ${c.High}`, `低 ${c.Low}`, `收 ${c.Close}`];
+      const previousClose = state.hover > 0 ? candles[state.hover - 1].Close : 0;
+      const change = previousClose === 0 ? NaN : (c.Close - previousClose) / previousClose * 100;
+      const changeLabel = Number.isFinite(change) ?
+        `涨跌 ${change > 0 ? "+" : ""}${change.toFixed(2)}%` : "涨跌 --";
+      const values = [`开 ${c.Open}`, `高 ${c.High}`, `低 ${c.Low}`, `收 ${c.Close}`, changeLabel];
       detail.textContent = `${label} ${values.join(" ")}`;
       tooltip.textContent = [label, ...values].join("\n");
       tooltip.hidden = false;

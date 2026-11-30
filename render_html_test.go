@@ -790,7 +790,8 @@ window.addEventListener("load", () => {
     check(range().includes("1–70 / 100"), "could not pan to the left boundary: " + range());
     checkEdgeMargins(true, false);
     pointer("pointermove", left + 1, y(0.5));
-    check(element("tooltip").textContent.includes("2024-01-01"), "left margin hover missed first candle");
+    check(element("tooltip").textContent.includes("2024-01-01") &&
+      element("tooltip").textContent.includes("涨跌 --"), "left margin hover missed first candle or its unavailable change");
     horizontalWheel(100);
     check(!range().startsWith("1–") && !range().includes("–100 /"), "did not pan away from left boundary: " + range());
     checkEdgeMargins(false, false);
@@ -963,7 +964,7 @@ window.addEventListener("load", () => {
     touch("pointerup", 11, touchX(0.5), y(0.5));
     touch("pointerleave", 11, touchX(0.5), y(0.5));
     check(!element("tooltip").hidden && element("tooltip").textContent.includes("2024-02-20") &&
-      element("detail").textContent === "2024-02-20 开 80 高 150 低 50 收 120" &&
+      element("detail").textContent === "2024-02-20 开 80 高 150 低 50 收 120 涨跌 +0.84%" &&
       other("tooltip").hidden, "tap did not show candle details or affected another chart");
     touch("pointerdown", 11, touchX(0.25), y(0.5));
     touch("pointerup", 11, touchX(0.25), y(0.5));
@@ -1113,7 +1114,7 @@ window.addEventListener("load", () => {
       !detail.textContent.includes("序号") && detail.textContent.includes("开 80") &&
       detail.textContent.includes("高 150") && detail.textContent.includes("低 50") &&
       detail.textContent.includes("收 120"), "hover data incorrect: " + detail.textContent);
-    check(element("detail").textContent === "2024-02-20 开 80 高 150 低 50 收 120" &&
+    check(element("detail").textContent === "2024-02-20 开 80 高 150 低 50 收 120 涨跌 +0.84%" &&
       other("detail").textContent.includes("将鼠标移到图表上"), "bottom detail incorrect or shared");
     check(other("tooltip").hidden && getComputedStyle(detail).pointerEvents === "none", "tooltip isolation failed");
     pointer("pointermove", x(1), y(1));
