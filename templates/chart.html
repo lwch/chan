@@ -513,14 +513,16 @@ function initializeChart(root) {
     }
     if (state.selection && (state.selection.label === "线段" || strokeSwitch.checked)) {
       const strengths = state.selection.label === "笔" ? strokeStrengths : segmentStrengths;
-      const movement = strengths[state.selection.index];
+      const movement = state.selection.pending ?
+        (state.selection.label === "笔" ? data.pendingStroke : data.pending[state.selection.index]) :
+        strengths[state.selection.index];
       const x0 = xAt(movement.Start.Index), y0 = yAt(movement.Start.Price);
       const x1 = xAt(movement.End.Index), y1 = yAt(movement.End.Price);
-      strokeLine(x0, y0, x1, y1, color("bg"), false, 5);
-      strokeLine(x0, y0, x1, y1, color("highlight"), false, 3);
+      strokeLine(x0, y0, x1, y1, color("bg"), state.selection.pending, 5);
+      strokeLine(x0, y0, x1, y1, color("highlight"), state.selection.pending, 3);
     }
     ctx.restore();
-    if (state.selection) {
+    if (state.selection && !state.selection.pending) {
       const bar = barHits.find(item => item.label === state.selection.label && item.index === state.selection.index);
       if (bar) {
         const width = bar.right - bar.left, height = bar.bottom - bar.top;
@@ -783,7 +785,12 @@ function initializeChart(root) {
     let hit = null;
     if (y >= plot.top && y <= plot.bottom && x >= plot.left && x <= plot.right) {
       let nearest = 8;
-      for (const [label, strengths] of [["笔", strokeSwitch.checked ? strokeStrengths : []], ["线段", segmentStrengths]]) {
+      for (const [label, strengths, pending] of [
+        ["笔", strokeSwitch.checked ? strokeStrengths : [], false],
+        ["笔", strokeSwitch.checked && data.pendingStroke ? [data.pendingStroke] : [], true],
+        ["线段", segmentStrengths, false],
+        ["线段", data.pending || [], true]
+      ]) {
         for (const [index, item] of strengths.entries()) {
           if (item.End.Index < state.first || item.Start.Index >= state.end) continue;
           const x0 = xAt(item.Start.Index), y0 = yAt(item.Start.Price);
@@ -793,7 +800,7 @@ function initializeChart(root) {
           const distance = Math.hypot(x - x0 - t * dx, y - y0 - t * dy);
           if (distance <= nearest) {
             nearest = distance;
-            hit = { label, index };
+            hit = { label, index, pending };
           }
         }
       }
@@ -814,19 +821,19 @@ function initializeChart(root) {
     if (!hit) return false;
     const strengths = hit.label === "笔" ? strokeStrengths : segmentStrengths;
     const divergences = hit.label === "笔" ? strokeDivergenceEnds : segmentDivergenceEnds;
-    const current = strengths[hit.index];
-    const previous = hit.index >= 2 && strengths[hit.index - 2].Direction === current.Direction ?
-      strengths[hit.index - 2] : null;
-    const direction = current.Direction > 0 ? "上涨" : "下跌";
+    const current = hit.pending ? (hit.label === "笔" ? data.pendingStroke : data.pending[hit.index]) : strengths[hit.index];
+    const previous = hit.pending ? current.Previous :
+      (hit.index >= 2 && strengths[hit.index - 2].Direction === current.Direction ? strengths[hit.index - 2] : null);
+    const direction = current.Direction > 0 ? "上涨" : current.Direction < 0 ? "下跌" : "平盘";
     const lines = [
-      `${direction}${hit.label}`,
+      `${hit.pending ? "未确认" : ""}${direction}${hit.label}`,
       `持续周期：${current.End.Index - current.Start.Index + 1}`,
       `当前力度：${strengthFormat.format(current.Magnitude)}`,
       `前一同向${hit.label}力度：${previous ? strengthFormat.format(previous.Magnitude) : "--"}`,
-      `背驰：${previous ? (divergences.has(current.End.Index) ? "是" : "否") : "无法判断"}`
+      `背驰：${previous ? ((hit.pending ? current.Divergent : divergences.has(current.End.Index)) ? "是" : "否") : "无法判断"}${hit.pending ? "（暂定）" : ""}`
     ];
     state.hover = -1;
-    state.selection = { label: hit.label, index: hit.index };
+    state.selection = { label: hit.label, index: hit.index, pending: !!hit.pending };
     detail.textContent = lines.join(" ");
     showTooltip(event, lines);
     schedule();

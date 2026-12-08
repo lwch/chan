@@ -27,12 +27,10 @@ type htmlCandle struct {
 	Open, High, Low, Close float64
 }
 
-type htmlPendingSegment struct {
-	Start, End Point
-}
-
-type htmlPendingStroke struct {
-	Start, End Point
+type htmlPendingMovement struct {
+	StrokeStrength
+	Previous  *StrokeStrength
+	Divergent bool
 }
 
 type htmlCenter struct {
@@ -48,17 +46,17 @@ type htmlStrokeCenter struct {
 }
 
 type htmlChart struct {
-	Candles            []htmlCandle         `json:"candles"`
-	Strokes            []Stroke             `json:"strokes"`
-	StrokeMoves        []StrokeStrength     `json:"strokeStrengths"`
-	Divergences        []StrokeDivergence   `json:"strokeDivergences"`
-	Segments           []Segment            `json:"segments"`
-	SegmentMoves       []StrokeStrength     `json:"segmentStrengths"`
-	SegmentDivergences []SegmentDivergence  `json:"segmentDivergences"`
-	Centers            []htmlCenter         `json:"centers"`
-	StrokeCenters      []htmlStrokeCenter   `json:"strokeCenters"`
-	Pending            []htmlPendingSegment `json:"pending"`
-	PendingStroke      *htmlPendingStroke   `json:"pendingStroke,omitempty"`
+	Candles            []htmlCandle          `json:"candles"`
+	Strokes            []Stroke              `json:"strokes"`
+	StrokeMoves        []StrokeStrength      `json:"strokeStrengths"`
+	Divergences        []StrokeDivergence    `json:"strokeDivergences"`
+	Segments           []Segment             `json:"segments"`
+	SegmentMoves       []StrokeStrength      `json:"segmentStrengths"`
+	SegmentDivergences []SegmentDivergence   `json:"segmentDivergences"`
+	Centers            []htmlCenter          `json:"centers"`
+	StrokeCenters      []htmlStrokeCenter    `json:"strokeCenters"`
+	Pending            []htmlPendingMovement `json:"pending"`
+	PendingStroke      *htmlPendingMovement  `json:"pendingStroke,omitempty"`
 }
 
 type htmlPageChart struct {
@@ -175,15 +173,36 @@ func buildHTMLPageChart(candles []Candle, title string) (htmlPageChart, error) {
 		data.Candles[i].Close = candle.Close
 	}
 	for _, pending := range pendingSegments(result.Strokes, result.Segments) {
-		data.Pending = append(data.Pending, htmlPendingSegment{Start: pending.Start, End: pending.End})
+		data.Pending = append(data.Pending, pendingHTMLMovement(pending.Start, pending.End, segmentMoves))
 	}
 	if start, end, ok := pendingStroke(candles, result.Strokes); ok {
-		data.PendingStroke = &htmlPendingStroke{Start: start, End: end}
+		movement := pendingHTMLMovement(start, end, strengths)
+		data.PendingStroke = &movement
 	}
+
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return htmlPageChart{}, fmt.Errorf("render HTML: encode data: %w", err)
 	}
 	// json.Marshal escapes HTML-sensitive characters before embedding in script.
 	return htmlPageChart{Data: template.JS(encoded), Title: title}, nil
+}
+
+func pendingHTMLMovement(start, end Point, confirmed []StrokeStrength) htmlPendingMovement {
+	var direction Direction
+	if end.Price > start.Price {
+		direction = Up
+	} else if end.Price < start.Price {
+		direction = Down
+	}
+	movement := htmlPendingMovement{StrokeStrength: movementStrength(direction, start, end)}
+	for i := len(confirmed) - 1; i >= 0; i-- {
+		if direction != 0 && confirmed[i].End.Index <= start.Index && confirmed[i].Direction == direction {
+			previous := confirmed[i]
+			movement.Previous = &previous
+			movement.Divergent = isDivergent(movement.StrokeStrength, previous)
+			break
+		}
+	}
+	return movement
 }

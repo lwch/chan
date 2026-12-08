@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -123,6 +124,37 @@ func TestRenderHTMLData(t *testing.T) {
 	startPoint, endPoint, ok := pendingSegment(result.Strokes, result.Segments)
 	if !ok || len(data.Pending) != 1 || data.Pending[0].Start != startPoint || data.Pending[0].End != endPoint {
 		t.Fatalf("incorrect pending segment: %+v", data.Pending)
+	}
+}
+
+func TestPendingHTMLMovementComparison(t *testing.T) {
+	confirmed := []StrokeStrength{
+		movementStrength(Up, Point{0, 60}, Point{5, 85}),
+		movementStrength(Down, Point{5, 85}, Point{15, 50}),
+		movementStrength(Up, Point{15, 50}, Point{25, 100}),
+	}
+	for _, tt := range []struct {
+		name       string
+		start, end Point
+		previous   *StrokeStrength
+		direction  Direction
+		divergent  bool
+	}{
+		{"rising divergence", Point{15, 80}, Point{20, 90}, &confirmed[0], Up, true},
+		{"falling new low", Point{25, 55}, Point{30, 45}, &confirmed[1], Down, true},
+		{"no new extreme", Point{25, 80}, Point{30, 95}, &confirmed[2], Up, false},
+		{"equal magnitude", Point{25, 75}, Point{30, 125}, &confirmed[2], Up, false},
+		{"no earlier match", Point{0, 50}, Point{3, 60}, nil, Up, false},
+		{"flat", Point{25, 50}, Point{30, 50}, nil, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := pendingHTMLMovement(tt.start, tt.end, confirmed)
+			if got.Direction != tt.direction || got.Start != tt.start || got.End != tt.end ||
+				got.Magnitude != math.Abs(tt.end.Price-tt.start.Price) ||
+				!reflect.DeepEqual(got.Previous, tt.previous) || got.Divergent != tt.divergent {
+				t.Fatalf("pending movement = %+v, previous = %+v", got, got.Previous)
+			}
+		})
 	}
 }
 
@@ -372,6 +404,138 @@ func TestRenderHTMLConcurrent(t *testing.T) {
 				t.Fatal("missing or unescaped chart title")
 			}
 		})
+	}
+}
+
+func TestRenderHTMLPendingMovementDetails(t *testing.T) {
+	browser := os.Getenv("CHAN_CHROMIUM")
+	if browser == "" {
+		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
+	}
+	candles := make([]Candle, 100)
+	for i := range candles {
+		candles[i] = Candle{Open: 50, High: 100, Low: 0, Close: 50}
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	data := parseHTMLChartData(t, output.String(), 0)
+	data.StrokeMoves = []StrokeStrength{
+		movementStrength(Up, Point{0, 60}, Point{15, 85}),
+		movementStrength(Down, Point{15, 85}, Point{25, 50}),
+	}
+	data.SegmentMoves = []StrokeStrength{movementStrength(Up, Point{0, 60}, Point{15, 85})}
+	pendingStroke := pendingHTMLMovement(Point{35, 80}, Point{45, 90}, data.StrokeMoves)
+	data.PendingStroke = &pendingStroke
+	data.Pending = []htmlPendingMovement{
+		pendingHTMLMovement(Point{50, 70}, Point{60, 90}, data.SegmentMoves),
+		pendingHTMLMovement(Point{65, 20}, Point{75, 10}, data.SegmentMoves),
+		pendingHTMLMovement(Point{80, 80}, Point{90, 84}, data.SegmentMoves),
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chart := chartDataScript.ReplaceAllStringFunc(output.String(), func(script string) string {
+		return script[:strings.Index(script, ">")+1] + string(encoded) + "</script>"
+	})
+	const setup = `<script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.plotLeft = 0; window.highlights = []; window.highlightBars = 0;
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if (this.textAlign === "right" && this.textBaseline === "middle") window.plotLeft = x + 6;
+  return fillText.call(this, text, x, y, ...args);
+};
+const stroke = CanvasRenderingContext2D.prototype.stroke;
+CanvasRenderingContext2D.prototype.stroke = function(...args) {
+  if (this.strokeStyle === "#e39a00" && this.lineWidth === 3) window.highlights.push(this.getLineDash());
+  return stroke.apply(this, args);
+};
+const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+CanvasRenderingContext2D.prototype.fillRect = function(...args) {
+  if (this.fillStyle === "#e39a00") window.highlightBars++;
+  return fillRect.apply(this, args);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  try {
+    const check = (condition, message) => { if (!condition) throw new Error(message); };
+    const root = document.querySelector(".chanlun-chart"), el = role => root.querySelector('[data-role="' + role + '"]');
+    const canvas = el("chart"), rect = canvas.getBoundingClientRect();
+    const data = JSON.parse(el("chart-data").textContent);
+    const height = canvas.clientHeight, area = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
+    const bottom = height - 38 - area * 2, width = canvas.clientWidth - 10 - window.plotLeft;
+    const x = index => window.plotLeft + Math.min(24, width / 4) + index *
+      (width - Math.min(24, width / 4) - Math.min(8, width / 4)) / (data.candles.length - 1);
+    const y = price => 16 + (100 - price) / 100 * (bottom - 16);
+    canvas.setPointerCapture = () => {};
+    function inspect(item, type = "mouse") {
+      const px = x((item.Start.Index + item.End.Index) / 2), py = y((item.Start.Price + item.End.Price) / 2);
+      const event = kind => canvas.dispatchEvent(new PointerEvent(kind, {pointerId: 7, pointerType: type, button: 0,
+        clientX: rect.left + px, clientY: rect.top + py, bubbles: true}));
+      window.highlights = []; window.highlightBars = 0;
+      if (type === "touch") { event("pointerdown"); event("pointerup"); } else event("pointermove");
+    }
+    function verify(item, label, previous, divergence) {
+      const lines = el("tooltip").textContent.split("\n");
+      check(!el("tooltip").hidden && lines[0] === "未确认" + (item.Direction > 0 ? "上涨" : "下跌") + label &&
+        lines[1] === "持续周期：" + (item.End.Index - item.Start.Index + 1) &&
+        lines[2] === "当前力度：" + item.Magnitude.toFixed(2) &&
+        lines[3] === "前一同向" + label + "力度：" + (previous === null ? "--" : previous.toFixed(2)) &&
+        lines[4] === "背驰：" + divergence + "（暂定）" && lines.length === 5,
+        "incorrect pending details: " + lines.join(" / "));
+      check(window.highlights.length === 1 && window.highlights[0].join(",") === "7,5" && window.highlightBars === 0,
+        "pending line not highlighted as dashed or created a bar");
+    }
+    inspect(data.pendingStroke);
+    verify(data.pendingStroke, "笔", 25, "是");
+    inspect(data.pending[0], "touch");
+    verify(data.pending[0], "线段", 25, "是");
+    inspect(data.pending[1]);
+    verify(data.pending[1], "线段", null, "无法判断");
+    inspect(data.pending[2]);
+    verify(data.pending[2], "线段", 25, "否");
+    inspect(data.pendingStroke);
+    el("strokes").closest("label").click();
+    check(el("tooltip").hidden, "disabling strokes did not clear pending stroke");
+    inspect(data.pendingStroke);
+    check(!el("tooltip").textContent.includes("未确认"), "hidden pending stroke responded");
+    inspect(data.pending[0]);
+    verify(data.pending[0], "线段", 25, "是");
+    canvas.dispatchEvent(new PointerEvent("pointerleave", {pointerType: "mouse"}));
+    check(el("tooltip").hidden, "pending hover did not clear");
+    document.body.dataset.pendingTest = "ok";
+  } catch (error) {
+    document.body.dataset.pendingTest = "error:" + error.message;
+  }
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8">` + setup + `</head><body>` + chart + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "pending.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(dom, []byte(`data-pending-test="ok"`)) {
+		start := bytes.Index(dom, []byte("data-pending-test="))
+		if start >= 0 {
+			end := bytes.IndexByte(dom[start:], '>')
+			if end > 0 {
+				t.Fatalf("browser pending test failed: %s", dom[start:start+end])
+			}
+		}
+		t.Fatal("browser pending test did not complete")
 	}
 }
 
