@@ -375,6 +375,378 @@ func TestRenderHTMLConcurrent(t *testing.T) {
 	}
 }
 
+func TestRenderHTMLMovementDetails(t *testing.T) {
+	browser := os.Getenv("CHAN_CHROMIUM")
+	if browser == "" {
+		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
+	}
+	candles := htmlTestCandles()
+	for i := range candles {
+		candles[i].Open *= 1.012345
+		candles[i].High *= 1.012345
+		candles[i].Low *= 1.012345
+		candles[i].Close *= 1.012345
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	const setup = `<script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.bars = []; window.numericLabels = []; window.plotLeft = 0;
+window.highlights = []; window.highlightLines = []; window.paths = new WeakMap();
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if (this.textAlign === "right" && this.textBaseline === "middle") window.plotLeft = x + 6;
+  if (this.textBaseline === "bottom" && Number.isFinite(Number(text))) window.numericLabels.push(text);
+  return fillText.call(this, text, x, y, ...args);
+};
+const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+CanvasRenderingContext2D.prototype.fillRect = function(x, y, w, h) {
+  if (this.fillStyle === "#cd2b2b" || this.fillStyle === "#008b58") window.bars.push({x, y, w, h});
+  if (this.fillStyle === "#e39a00" || this.fillStyle === "#ffd54f") window.highlights.push({x, y, w, h, color: this.fillStyle});
+  return fillRect.call(this, x, y, w, h);
+};
+const moveTo = CanvasRenderingContext2D.prototype.moveTo;
+CanvasRenderingContext2D.prototype.moveTo = function(x, y) {
+  window.paths.set(this, [{x, y}]);
+  return moveTo.call(this, x, y);
+};
+const lineTo = CanvasRenderingContext2D.prototype.lineTo;
+CanvasRenderingContext2D.prototype.lineTo = function(x, y) {
+  const path = window.paths.get(this);
+  if (path) path.push({x, y});
+  return lineTo.call(this, x, y);
+};
+const stroke = CanvasRenderingContext2D.prototype.stroke;
+CanvasRenderingContext2D.prototype.stroke = function(...args) {
+  if (this.lineWidth === 3 && (this.strokeStyle === "#e39a00" || this.strokeStyle === "#ffd54f")) {
+    window.highlightLines.push({color: this.strokeStyle, points: window.paths.get(this)});
+  }
+  return stroke.apply(this, args);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  try {
+    const check = (ok, message) => { if (!ok) throw new Error(message); };
+    const root = document.querySelector(".chanlun-chart");
+    const el = role => root.querySelector('[data-role="' + role + '"]');
+    const canvas = el("chart"), rect = canvas.getBoundingClientRect();
+    const data = JSON.parse(el("chart-data").textContent);
+    const area = Math.min(Math.max(56, Math.min(140, Math.round(canvas.clientHeight * 0.16))), Math.max(28, canvas.clientHeight - 120));
+    const segmentArea = data.segmentStrengths.length ? Math.min(area, Math.max(0, canvas.clientHeight - 120 - area)) : 0;
+    const bottom = canvas.clientHeight - 38 - area - segmentArea;
+    const width = canvas.clientWidth - 10 - window.plotLeft;
+    const x = index => window.plotLeft + Math.min(24, width / 4) + index *
+      (width - Math.min(24, width / 4) - Math.min(8, width / 4)) / (data.candles.length - 1);
+    const low = Math.min(...data.candles.map(c => c.Low)), high = Math.max(...data.candles.map(c => c.High));
+    const y = price => 16 + (high - price) / (high - low) * (bottom - 16);
+    canvas.setPointerCapture = () => {};
+    function pointer(kind, px, py, type = "mouse") {
+      canvas.dispatchEvent(new PointerEvent(kind, {pointerId: 1, pointerType: type, button: 0,
+        clientX: rect.left + px, clientY: rect.top + py, bubbles: true}));
+    }
+    function click(px, py, type = "mouse") {
+      pointer("pointerdown", px, py, type);
+      pointer("pointerup", px, py, type);
+    }
+    function barInspect(strengths, index, segment, type = "mouse") {
+      const item = strengths[index], barX = Math.round(x(item.End.Index));
+      const bar = window.bars.find(b => b.x + Math.floor(b.w / 2) === barX &&
+        b.y > bottom + (segment ? 24 : 24 + segmentArea) &&
+        b.y + b.h <= (segment ? bottom + 24 + segmentArea : canvas.clientHeight) + 1);
+      check(bar, "missing bar " + segment + ":" + index);
+      if (type === "touch") click(barX, bar.y + bar.h / 2, type);
+      else pointer("pointermove", barX, bar.y + bar.h / 2, type);
+      return item;
+    }
+    function verify(label, strengths, index, divergences) {
+      const current = strengths[index], previous = index >= 2 ? strengths[index - 2] : null;
+      const text = el("tooltip").textContent, lines = text.split("\n");
+      check(!el("tooltip").hidden && lines[0] === (current.Direction > 0 ? "上涨" : "下跌") + label &&
+        lines[1] === "持续周期：" + (current.End.Index - current.Start.Index + 1) &&
+        lines[2] === "当前力度：" + current.Magnitude.toFixed(2) &&
+        lines[3] === "前一同向" + label + "力度：" + (previous ? previous.Magnitude.toFixed(2) : "--") &&
+        lines[4] === "背驰：" + (previous ? (divergences.some(d => d.End.Index === current.End.Index) ? "是" : "否") : "无法判断") &&
+        lines.length === 5,
+        "incorrect details: " + text);
+    }
+    function verifySegmentHighlight(segment, color) {
+      const line = window.highlightLines.at(-1), bar = window.highlights.at(-1);
+      const near = (a, b) => Math.abs(a - b) < 0.1;
+      check(line && line.color === color && line.points.length === 2 &&
+        near(line.points[0].x, x(segment.Start.Index)) && near(line.points[0].y, y(segment.Start.Price)) &&
+        near(line.points[1].x, x(segment.End.Index)) && near(line.points[1].y, y(segment.End.Price)) &&
+        bar && bar.color === color && bar.x + Math.floor(bar.w / 2) === Math.round(x(segment.End.Index)) &&
+        bar.y > bottom + 24 && bar.y + bar.h <= bottom + 24 + segmentArea,
+        "segment line or bar not highlighted correctly");
+    }
+    check(window.numericLabels.length === 0, "strength values still drawn: " + window.numericLabels);
+    check(data.strokeStrengths.length >= 3 && data.segmentStrengths.length >= 1 && data.strokeDivergences.length,
+      "fixture lacks movements");
+    barInspect(data.strokeStrengths, 0, false);
+    verify("笔", data.strokeStrengths, 0, data.strokeDivergences);
+    pointer("pointermove", x(0), 30);
+    check(!el("tooltip").hidden && !el("tooltip").textContent.includes("当前力度"),
+      "moving from a bar to a candle did not update details");
+    const divergent = data.strokeDivergences[0].StrokeIndex;
+    barInspect(data.strokeStrengths, divergent, false, "touch");
+    verify("笔", data.strokeStrengths, divergent, data.strokeDivergences);
+    const normal = data.strokeStrengths.findIndex((s, i) => i >= 2 && s.Direction < 0 &&
+      !data.strokeDivergences.some(d => d.StrokeIndex === i));
+    check(normal >= 0, "fixture lacks a non-divergent falling stroke");
+    barInspect(data.strokeStrengths, normal, false);
+    verify("笔", data.strokeStrengths, normal, data.strokeDivergences);
+    window.highlights = []; window.highlightLines = [];
+    barInspect(data.segmentStrengths, 0, true);
+    verify("线段", data.segmentStrengths, 0, data.segmentDivergences);
+    verifySegmentHighlight(data.segmentStrengths[0], "#e39a00");
+    window.highlights = []; window.highlightLines = [];
+    barInspect(data.segmentStrengths, 0, true, "touch");
+    verify("线段", data.segmentStrengths, 0, data.segmentDivergences);
+    verifySegmentHighlight(data.segmentStrengths[0], "#e39a00");
+    pointer("pointerleave", 0, 0, "touch");
+    check(!el("tooltip").hidden, "touch highlight did not persist");
+    if (data.segmentStrengths.length >= 3) {
+      barInspect(data.segmentStrengths, 2, true);
+      verify("线段", data.segmentStrengths, 2, data.segmentDivergences);
+    }
+    const segment = data.segmentStrengths[0], t = 0.35;
+    window.highlights = []; window.highlightLines = [];
+    pointer("pointermove", x(segment.Start.Index) * (1 - t) + x(segment.End.Index) * t,
+      y(segment.Start.Price) * (1 - t) + y(segment.End.Price) * t);
+    verify("线段", data.segmentStrengths, 0, data.segmentDivergences);
+    verifySegmentHighlight(segment, "#e39a00");
+    window.highlights = []; window.highlightLines = [];
+    el("strokes").closest("label").click();
+    verifySegmentHighlight(segment, "#e39a00");
+    window.highlights = []; window.highlightLines = [];
+    el("theme").click();
+    verifySegmentHighlight(segment, "#ffd54f");
+    el("theme").click();
+    el("strokes").closest("label").click();
+    const distance = (px, py, s) => {
+      const x0 = x(s.Start.Index), y0 = y(s.Start.Price), dx = x(s.End.Index) - x0, dy = y(s.End.Price) - y0;
+      const p = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / (dx * dx + dy * dy)));
+      return Math.hypot(px - x0 - p * dx, py - y0 - p * dy);
+    };
+    const strokeIndex = data.strokeStrengths.findIndex(s => {
+      const px = (x(s.Start.Index) + x(s.End.Index)) / 2, py = (y(s.Start.Price) + y(s.End.Price)) / 2;
+      return data.segmentStrengths.every(segment => distance(px, py, segment) > 8);
+    });
+    check(strokeIndex >= 0, "fixture lacks a separately clickable stroke");
+    const stroke = data.strokeStrengths[strokeIndex];
+    const sx = (x(stroke.Start.Index) + x(stroke.End.Index)) / 2;
+    const sy = (y(stroke.Start.Price) + y(stroke.End.Price)) / 2;
+    pointer("pointermove", sx, sy);
+    verify("笔", data.strokeStrengths, strokeIndex, data.strokeDivergences);
+    el("strokes").closest("label").click();
+    check(el("tooltip").hidden, "hiding strokes did not close stroke details");
+    pointer("pointermove", sx, sy);
+    check(!el("tooltip").textContent.includes("当前力度"), "hidden stroke responded to hover");
+    el("strokes").closest("label").click();
+    barInspect(data.strokeStrengths, normal, false);
+    pointer("pointerleave", 0, 0);
+    check(el("tooltip").hidden, "leaving the chart did not close hover details");
+    barInspect(data.strokeStrengths, normal, false, "touch");
+    document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+    check(el("tooltip").hidden, "Escape did not close details");
+    barInspect(data.strokeStrengths, normal, false);
+    el("zoom-in").click();
+    check(el("tooltip").hidden, "zoom did not close details");
+    el("reset").click();
+    click(x(0), 25, "touch");
+    check(!el("tooltip").hidden && !el("tooltip").textContent.includes("当前力度"), "candle tap changed");
+    document.body.dataset.movementTest = "ok";
+  } catch (error) {
+    document.body.dataset.movementTest = "error:" + error.message;
+  }
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8">` + setup + `</head><body>` + output.String() + check + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "movement.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(dom, []byte(`data-movement-test="ok"`)) {
+		start := bytes.Index(dom, []byte("data-movement-test="))
+		if start >= 0 {
+			end := bytes.IndexByte(dom[start:], '>')
+			if end > 0 {
+				t.Fatalf("browser movement test failed: %s", dom[start:start+end])
+			}
+		}
+		t.Fatal("browser movement test did not complete")
+	}
+}
+
+func TestRenderHTMLDenseStrengthBars(t *testing.T) {
+	browser := os.Getenv("CHAN_CHROMIUM")
+	if browser == "" {
+		t.Skip("set CHAN_CHROMIUM to run the browser interaction test")
+	}
+	for _, tt := range []struct {
+		name       string
+		extra      int
+		aggregated bool
+	}{
+		{"neighboring bars", 600, false},
+		{"same-pixel bars", 1200, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testHTMLDenseStrengthBars(t, browser, tt.extra, tt.aggregated)
+		})
+	}
+}
+
+func testHTMLDenseStrengthBars(t *testing.T, browser string, extra int, aggregated bool) {
+	t.Helper()
+	candles := htmlTestCandles()
+	last := candles[len(candles)-1]
+	for i := range candles {
+		candles[i].Date = time.Time{}
+	}
+	for i := 0; i < extra; i++ {
+		candles = append(candles, Candle{Open: last.Close, High: last.High, Low: last.Low, Close: last.Close})
+	}
+	var output bytes.Buffer
+	if err := RenderHTML(&output, candles, ""); err != nil {
+		t.Fatal(err)
+	}
+	const setup = `<style>body { width: 320px; }</style><script>
+window.requestAnimationFrame = callback => { callback(performance.now()); return 0; };
+window.rects = []; window.highlights = []; window.highlightLines = []; window.plotLeft = 0;
+const fillText = CanvasRenderingContext2D.prototype.fillText;
+CanvasRenderingContext2D.prototype.fillText = function(text, x, y, ...args) {
+  if (this.textAlign === "right" && this.textBaseline === "middle") window.plotLeft = x + 6;
+  return fillText.call(this, text, x, y, ...args);
+};
+const fillRect = CanvasRenderingContext2D.prototype.fillRect;
+CanvasRenderingContext2D.prototype.fillRect = function(x, y, w, h) {
+  if (this.fillStyle === "#cd2b2b" || this.fillStyle === "#008b58") window.rects.push({x, y, w, h});
+  if (this.fillStyle === "#e39a00" || this.fillStyle === "#ffd54f") window.highlights.push({x, y, w, h, color: this.fillStyle});
+  return fillRect.call(this, x, y, w, h);
+};
+const stroke = CanvasRenderingContext2D.prototype.stroke;
+CanvasRenderingContext2D.prototype.stroke = function(...args) {
+  if (this.lineWidth === 3 && (this.strokeStyle === "#e39a00" || this.strokeStyle === "#ffd54f")) {
+    window.highlightLines.push(this.strokeStyle);
+  }
+  return stroke.apply(this, args);
+};
+</script>`
+	const check = `<script>
+window.addEventListener("load", () => {
+  try {
+    const check = (condition, message) => { if (!condition) throw new Error(message); };
+    const root = document.querySelector(".chanlun-chart");
+    const el = role => root.querySelector('[data-role="' + role + '"]');
+    const canvas = el("chart"), rect = canvas.getBoundingClientRect();
+    const data = JSON.parse(el("chart-data").textContent);
+    const height = canvas.clientHeight;
+    const area = Math.min(Math.max(56, Math.min(140, Math.round(height * 0.16))), Math.max(28, height - 120));
+    const segmentArea = data.segmentStrengths.length ? Math.min(area, Math.max(0, height - 120 - area)) : 0;
+    const bottom = height - 38 - area - segmentArea;
+    const bars = window.rects.filter(r => r.y > bottom + 24 + segmentArea).sort((a, b) => a.x - b.x);
+    const width = canvas.clientWidth - 10 - window.plotLeft;
+    const leftInset = Math.min(24, width / 4), rightInset = Math.min(8, width / 4);
+    const x = index => Math.round(window.plotLeft + leftInset +
+      index * (width - leftInset - rightInset) / (data.candles.length - 1));
+    const expected = new Map();
+    for (const [index, strength] of data.strokeStrengths.entries()) {
+      const position = x(strength.End.Index), previous = expected.get(position);
+      if (!previous || strength.Magnitude > previous.strength.Magnitude) expected.set(position, {index, strength});
+    }
+    check(bars.length === expected.size && bars.length >= 5, "unexpected bar count");
+    check((expected.size < data.strokeStrengths.length) === __AGGREGATED__, "unexpected same-pixel aggregation");
+    const barWidth = Math.max(2, Math.min(10, Math.round(width / (expected.size * 3))));
+    check(bars.every(bar => bar.w === barWidth) &&
+      bars.some((bar, i) => i > 0 && bars[i - 1].x + bars[i - 1].w > bar.x),
+      "fixture does not contain overlapping, fixed-width bars");
+    const scene = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    for (let i = 0; i < bars.length; i++) {
+      const bar = bars[i], position = bar.x + Math.floor(bar.w / 2);
+      const item = expected.get(position);
+      check(item, "bar is not aligned with its endpoint");
+      window.highlights = []; window.highlightLines = [];
+      canvas.dispatchEvent(new PointerEvent("pointermove", {pointerType: "mouse",
+        clientX: rect.left + bar.x + bar.w / 2, clientY: rect.top + bar.y + bar.h - 0.5}));
+      const text = el("tooltip").textContent.split("\n");
+      const value = new Intl.NumberFormat("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false});
+      check(!el("tooltip").hidden && text[0] === (item.strength.Direction > 0 ? "上涨笔" : "下跌笔") &&
+        text[1] === "持续周期：" + (item.strength.End.Index - item.strength.Start.Index + 1) &&
+        text[2] === "当前力度：" + value.format(item.strength.Magnitude),
+        "incorrect hover target at " + position + ": " + text.join(" / "));
+      check(window.highlights.some(highlight => highlight.x === bar.x && highlight.y === bar.y &&
+        highlight.w === bar.w && highlight.h === bar.h && highlight.color === "#e39a00") &&
+        window.highlightLines.length === 1 && window.highlightLines[0] === "#e39a00",
+        "hover did not highlight the selected bar and stroke at " + position);
+    }
+    canvas.dispatchEvent(new PointerEvent("pointerleave", {pointerType: "mouse"}));
+    const restored = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    check(el("tooltip").hidden && scene.every((value, i) => value === restored[i]),
+      "leaving did not restore the unhighlighted scene");
+    const bar = bars[0];
+    el("theme").click();
+    window.highlights = []; window.highlightLines = [];
+    canvas.dispatchEvent(new PointerEvent("pointermove", {pointerType: "mouse",
+      clientX: rect.left + bar.x + bar.w / 2, clientY: rect.top + bar.y + bar.h - 0.5}));
+    check(window.highlights.some(highlight => highlight.x === bar.x && highlight.y === bar.y &&
+      highlight.color === "#ffd54f") && window.highlightLines.includes("#ffd54f"),
+      "dark theme did not highlight the selected bar and stroke");
+    canvas.dispatchEvent(new PointerEvent("pointerleave", {pointerType: "mouse"}));
+    el("theme").click();
+    if (__AGGREGATED__) {
+      for (let i = 0; i < 6; i++) el("zoom-in").click();
+      window.rects = [];
+      canvas.dispatchEvent(new WheelEvent("wheel", {deltaX: -10000, cancelable: true,
+        clientX: rect.left + canvas.clientWidth / 2, clientY: rect.top + 30}));
+      const zoomed = window.rects.filter(r => r.y > bottom + 24 + segmentArea).sort((a, b) => a.x - b.x);
+      check(zoomed.length > bars.length, "zoom did not separate aggregated bars");
+    }
+    document.body.dataset.denseBars = "ok";
+  } catch (error) {
+    document.body.dataset.denseBars = "error:" + error.message;
+  }
+});
+</script>`
+	html := `<!doctype html><html><head><meta charset="utf-8">` + setup + `</head><body>` + output.String() +
+		strings.ReplaceAll(check, "__AGGREGATED__", strconv.FormatBool(aggregated)) + `</body></html>`
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dense-bars.html")
+	if err := os.WriteFile(path, []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=5000", "--dump-dom", "file://"+path)
+	dom, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("browser failed: %v", err)
+	}
+	if !bytes.Contains(dom, []byte(`data-dense-bars="ok"`)) {
+		start := bytes.Index(dom, []byte("data-dense-bars="))
+		if start >= 0 {
+			end := bytes.IndexByte(dom[start:], '>')
+			if end > 0 {
+				t.Fatalf("dense strength bar test failed: %s", dom[start:start+end])
+			}
+		}
+		t.Fatal("dense strength bar test did not complete")
+	}
+}
+
 func TestRenderHTMLDivergenceMarker(t *testing.T) {
 	browser := os.Getenv("CHAN_CHROMIUM")
 	if browser == "" {

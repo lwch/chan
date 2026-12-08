@@ -122,7 +122,7 @@ func renderHTMLCharts(w io.Writer, charts []htmlPageChart, operation string) err
 }
 
 // RenderHTML writes a self-contained, embeddable interactive chart fragment to w.
-// The chart supports zooming, panning, and inspecting individual candles.
+// The chart supports zooming, panning, and inspecting candles, strokes, and segments.
 // An empty title omits the heading.
 func RenderHTML(w io.Writer, candles []Candle, title string) error {
 	if w == nil {

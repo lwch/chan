@@ -651,18 +651,16 @@ func drawStrokeStrengthBars(img *image.RGBA, face font.Face, strengths []StrokeS
 	type bucket struct {
 		magnitude float64
 		direction Direction
-		label     string
 		diverged  bool
 	}
 	bars := map[int]bucket{}
 	maxMagnitude := 0.0
 	for _, strength := range strengths {
 		xPos := minInt(plotRight, maxInt(plotLeft, x(strength.End.Index)))
-		label := strconv.FormatFloat(strength.Magnitude, 'g', 4, 64)
 		diverged := divergedByEndIndex[strength.End.Index]
 		existing, ok := bars[xPos]
 		if !ok || strength.Magnitude > existing.magnitude {
-			bars[xPos] = bucket{magnitude: strength.Magnitude, direction: strength.Direction, label: label, diverged: diverged}
+			bars[xPos] = bucket{magnitude: strength.Magnitude, direction: strength.Direction, diverged: diverged}
 		}
 		maxMagnitude = math.Max(maxMagnitude, strength.Magnitude)
 	}
@@ -693,14 +691,6 @@ func drawStrokeStrengthBars(img *image.RGBA, face font.Face, strengths []StrokeS
 		}
 		draw.Draw(img, image.Rect(left, top, right, barBottom), image.NewUniform(col), image.Point{}, draw.Src)
 		clippedThickLine(img, left, top, right-1, top, chartWhite, false, maxInt(1, int(math.Round(scale))))
-		labelWidth := int(math.Round(float64(len(bar.label)*7) * scale))
-		labelX := minInt(width-labelWidth, maxInt(0, xPos-labelWidth/2))
-		if bar.diverged {
-			markerWidth := font.MeasureString(face, "背驰").Ceil() + 12
-			labelX = minInt(width-labelWidth, xPos+int(math.Round((float64(markerWidth)/2+5)*scale)))
-		}
-		labelY := maxInt(barTop+int(math.Round(10*scale)), top-int(math.Round(2*scale)))
-		scaledText(img, labelX, labelY, bar.label, chartText, scale)
 		if bar.diverged {
 			markerWidth := font.MeasureString(face, "背驰").Ceil() + 12
 			const markerHeight, radius = 24, 6

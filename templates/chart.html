@@ -7,10 +7,11 @@
   --chart-button: #f4f7fb; --chart-button-hover: #e9eff8; --chart-border: #c9cfd8;
   --chart-up: #cd2b2b; --chart-down: #008b58; --chart-flat: #64696e;
   --chart-stroke: #617d93; --chart-segment: #235bd2; --chart-center: #ca8b00; --chart-stroke-center: #0087a5;
+  --chart-highlight: #e39a00;
   --chart-pending: #8c32b4; --chart-pending-stroke: #d65f00; --chart-crosshair: #777;
   --chart-center-fill: rgba(255,189,30,0.15); --chart-stroke-center-fill: rgba(55,170,205,0.14);
   --chart-tooltip: rgba(255,255,255,0.96);
-  color: var(--chart-text); font: 14px/1.5 ChartChinese, sans-serif;
+  color: var(--chart-text); font: 14px/1.5 ChartChinese, ChartDivergence, sans-serif;
 }
 .chanlun-chart.is-dark {
   --chart-bg: #171e28; --chart-text: #e6edf3; --chart-muted: #b0becd; --chart-grid: #384554;
@@ -18,6 +19,7 @@
   --chart-button: #303946; --chart-button-hover: #465466; --chart-border: #708093;
   --chart-up: #ff7171; --chart-down: #3ccc8e; --chart-flat: #aeb8c4;
   --chart-stroke: #b6c7d6; --chart-segment: #78a7ff; --chart-center: #f5bb48; --chart-stroke-center: #5dd2e9;
+  --chart-highlight: #ffd54f;
   --chart-pending: #d99af5; --chart-pending-stroke: #ffb36b; --chart-crosshair: #aeb8c4;
   --chart-center-fill: rgba(245,187,72,0.19); --chart-stroke-center-fill: rgba(93,210,233,0.17);
   --chart-tooltip: rgba(39,49,62,0.98);
@@ -143,7 +145,7 @@
     <div data-role="tooltip" aria-hidden="true" hidden></div>
   </div>
   <p data-role="detail" aria-live="polite">将鼠标移到图表上查看 K 线数据。</p>
-  <p class="hint">按图查看数据，拖动平移；2 指或滚轮 ↑↓ 缩放，重置恢复全部。</p>
+  <p class="hint">鼠标移到笔、线段或力度柱查看详情，按图查看数据；拖动平移，2 指或滚轮 ↑↓ 缩放。</p>
 </div>
 <script type="application/json" data-role="chart-data-template"></script>
 </div>
@@ -164,6 +166,7 @@ function initializeChart(root) {
   const segmentStrengths = data.segmentStrengths || [];
   const strokeDivergenceEnds = new Set((data.strokeDivergences || []).map(item => item.End.Index));
   const segmentDivergenceEnds = new Set((data.segmentDivergences || []).map(item => item.End.Index));
+  const strengthFormat = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false });
   const canvas = element("chart");
   const chart = canvas.parentElement;
   const ctx = canvas.getContext("2d");
@@ -174,7 +177,7 @@ function initializeChart(root) {
   const strokeSwitch = element("strokes");
   const sceneColors = ["bg", "text", "grid", "center-fill", "center", "stroke-center-fill",
     "stroke-center", "up", "down", "flat", "stroke", "segment", "pending", "pending-stroke"];
-  const state = { first: 0, end: candles.length, hover: -1, drag: null };
+  const state = { first: 0, end: candles.length, hover: -1, drag: null, selection: null };
   const dates = candles.map(c => /^(?!0000)\d{4}-\d{2}-\d{2}/.test(c.date) ?
     Date.parse(c.date.slice(0, 10) + "T00:00:00Z") : NaN);
   const hasCalendar = dates.every((date, i) => Number.isFinite(date) && (i === 0 || date >= dates[i - 1]));
@@ -195,7 +198,7 @@ function initializeChart(root) {
     for (const button of datePresets) button.disabled = true;
     element("date-unavailable").textContent = "日期缺失或未按顺序排列，无法选择日期范围。";
   }
-  let plot = null;
+  let plot = null, barHits = [];
   let scheduled = false;
   let sceneDirty = true, sceneWidth = 0, sceneHeight = 0, sceneScale = 0, scenePalette = "";
   let wheelZoomCount = null;
@@ -215,6 +218,7 @@ function initializeChart(root) {
   function dateLabel(index) { return candles[index].date || "#" + index; }
   function clearHover() {
     state.hover = -1;
+    state.selection = null;
     detail.textContent = "将鼠标移到图表上查看 K 线数据。";
     tooltip.hidden = true;
   }
@@ -227,10 +231,6 @@ function initializeChart(root) {
       precision++;
     } while (precision <= 17 && new Set(labels).size < distinct);
     return labels;
-  }
-  function strengthValue(value) {
-    if (!Number.isFinite(value)) return "";
-    return Number(value.toPrecision(4)).toString();
   }
   function xAt(index) {
     const count = state.end - state.first;
@@ -285,6 +285,7 @@ function initializeChart(root) {
     }
   }
   function drawScene(width, height, scale) {
+    barHits = [];
     canvas.width = Math.round(width * scale);
     canvas.height = Math.round(height * scale);
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
@@ -396,14 +397,14 @@ function initializeChart(root) {
       ctx.fillText(label, plot.left / 2, (strengthTop + strengthBottom) / 2);
       const strengthBars = new Map();
       let maxMagnitude = 0;
-      for (const strength of strengths) {
+      for (const [index, strength] of strengths.entries()) {
         if (!strength || !Number.isFinite(strength.Magnitude)) continue;
         const x = Math.round(xAt(strength.End.Index));
         if (x < plot.left || x > plot.right) continue;
         const current = strengthBars.get(x);
         const divergence = divergenceEnds.has(strength.End.Index);
         if (!current || strength.Magnitude > current.Magnitude) {
-          strengthBars.set(x, { Magnitude: strength.Magnitude, Direction: strength.Direction, Divergence: divergence });
+          strengthBars.set(x, { Magnitude: strength.Magnitude, Direction: strength.Direction, Divergence: divergence, index });
         }
         maxMagnitude = Math.max(maxMagnitude, strength.Magnitude);
       }
@@ -427,23 +428,13 @@ function initializeChart(root) {
           const left = x - Math.floor(barWidth / 2);
           const top = strengthBottom - barHeight;
           ctx.fillRect(left, top, barWidth, barHeight);
+          barHits.push({ left, right: left + barWidth, top, bottom: strengthBottom, label, index: strength.index });
           ctx.strokeStyle = color("bg");
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(left, top + 0.5);
           ctx.lineTo(left + barWidth, top + 0.5);
           ctx.stroke();
-          if (barWidth >= 4) {
-            const value = strengthValue(strength.Magnitude);
-            if (value) {
-              ctx.fillStyle = color("text");
-              ctx.textAlign = strength.Divergence ? "left" : "center";
-              ctx.textBaseline = "bottom";
-              const valueY = Math.max(strengthTop + 10, top - 2);
-              const valueX = strength.Divergence ? Math.min(x + badgeWidth / 2 + 5, width - ctx.measureText(value).width) : x;
-              ctx.fillText(value, valueX, valueY);
-            }
-          }
           if (strength.Divergence) {
             ctx.save();
             ctx.font = "12px ChartDivergence, ChartChinese, sans-serif";
@@ -520,7 +511,31 @@ function initializeChart(root) {
     if (state.hover >= state.first && state.hover < state.end) {
       strokeLine(xAt(state.hover), plot.top, xAt(state.hover), plot.bottom, color("crosshair"), true);
     }
+    if (state.selection && (state.selection.label === "线段" || strokeSwitch.checked)) {
+      const strengths = state.selection.label === "笔" ? strokeStrengths : segmentStrengths;
+      const movement = strengths[state.selection.index];
+      const x0 = xAt(movement.Start.Index), y0 = yAt(movement.Start.Price);
+      const x1 = xAt(movement.End.Index), y1 = yAt(movement.End.Price);
+      strokeLine(x0, y0, x1, y1, color("bg"), false, 5);
+      strokeLine(x0, y0, x1, y1, color("highlight"), false, 3);
+    }
     ctx.restore();
+    if (state.selection) {
+      const bar = barHits.find(item => item.label === state.selection.label && item.index === state.selection.index);
+      if (bar) {
+        const width = bar.right - bar.left, height = bar.bottom - bar.top;
+        ctx.save();
+        ctx.strokeStyle = color("bg");
+        ctx.lineWidth = 5;
+        ctx.strokeRect(bar.left, bar.top, width, height);
+        ctx.fillStyle = color("highlight");
+        ctx.fillRect(bar.left, bar.top, width, height);
+        ctx.strokeStyle = color("highlight");
+        ctx.lineWidth = 2;
+        ctx.strokeRect(bar.left, bar.top, width, height);
+        ctx.restore();
+      }
+    }
   }
   function addMonths(value, months) {
     const date = new Date(value);
@@ -582,6 +597,7 @@ function initializeChart(root) {
   element("zoom-out").addEventListener("click", () => zoom(1.4, 0.5));
   strokeSwitch.addEventListener("change", () => {
     element("stroke-legend").hidden = !strokeSwitch.checked;
+    if (!strokeSwitch.checked && state.selection?.label === "笔") clearHover();
     invalidate();
   });
   element("theme").addEventListener("change", event => {
@@ -676,7 +692,7 @@ function initializeChart(root) {
     wheelPanOffset = 0;
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
-    if (x < plot.left || x > plot.right || y < plot.top || y > plot.bottom) return;
+    if (x < plot.left || x > plot.right || y < plot.top || y > canvas.clientHeight) return;
     if (state.drag) {
       const drag = state.drag;
       if (event.pointerType !== "touch" || drag.pointerType !== "touch" || drag.pinch ||
@@ -698,7 +714,7 @@ function initializeChart(root) {
     state.drag = {
       pointerId: event.pointerId, pointerType: event.pointerType, x: event.clientX, y: event.clientY,
       currentX: event.clientX, currentY: event.clientY,
-      first: state.first, count: state.end - state.first, moved: false
+      first: state.first, count: state.end - state.first, moved: false, inPlot: y <= plot.bottom
     };
     schedule();
     canvas.setPointerCapture(event.pointerId);
@@ -734,25 +750,95 @@ function initializeChart(root) {
       if (event.pointerId !== drag.pointerId) return;
       drag.currentX = event.clientX;
       drag.currentY = event.clientY;
-      if (drag.pointerType === "touch" && !drag.moved) {
-        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 5) return;
-        drag.moved = true;
+      if (!drag.moved) {
+        if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 5) drag.moved = true;
+        else if (drag.pointerType === "touch") return;
       }
+      if (!drag.inPlot) return;
       const bounds = horizontalBounds(drag.first, drag.first + drag.count);
       const delta = Math.round((event.clientX - drag.x) * (drag.count - 1) / (bounds.right - bounds.left));
       const first = clamp(drag.first - delta, 0, candles.length - drag.count);
-      if (first !== state.first) setWindow(first, drag.count, 0.5, false);
+      if (first !== state.first) {
+        drag.moved = true;
+        setWindow(first, drag.count, 0.5, false);
+      }
       return;
     }
     if (event.pointerType === "touch") return;
-    showCandle(event);
+    if (!selectMovement(event)) showCandle(event);
   });
+  function showTooltip(event, lines) {
+    tooltip.textContent = lines.join("\n");
+    tooltip.hidden = false;
+    const chartBounds = chart.getBoundingClientRect();
+    const px = event.clientX - chartBounds.left, py = event.clientY - chartBounds.top;
+    const left = px + 12 + tooltip.offsetWidth <= chart.clientWidth ? px + 12 : px - tooltip.offsetWidth - 12;
+    const top = py + 12 + tooltip.offsetHeight <= chart.clientHeight ? py + 12 : py - tooltip.offsetHeight - 12;
+    tooltip.style.left = chart.scrollLeft + clamp(left, 0, Math.max(0, chart.clientWidth - tooltip.offsetWidth)) + "px";
+    tooltip.style.top = chart.scrollTop + clamp(top, 0, Math.max(0, chart.clientHeight - tooltip.offsetHeight)) + "px";
+  }
+  function selectMovement(event) {
+    const rect = canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    let hit = null;
+    if (y >= plot.top && y <= plot.bottom && x >= plot.left && x <= plot.right) {
+      let nearest = 8;
+      for (const [label, strengths] of [["笔", strokeSwitch.checked ? strokeStrengths : []], ["线段", segmentStrengths]]) {
+        for (const [index, item] of strengths.entries()) {
+          if (item.End.Index < state.first || item.Start.Index >= state.end) continue;
+          const x0 = xAt(item.Start.Index), y0 = yAt(item.Start.Price);
+          const dx = xAt(item.End.Index) - x0, dy = yAt(item.End.Price) - y0;
+          const length = dx * dx + dy * dy;
+          const t = length ? clamp(((x - x0) * dx + (y - y0) * dy) / length, 0, 1) : 0;
+          const distance = Math.hypot(x - x0 - t * dx, y - y0 - t * dy);
+          if (distance <= nearest) {
+            nearest = distance;
+            hit = { label, index };
+          }
+        }
+      }
+    } else {
+      let nearest = 6, nearestCenter = Infinity;
+      for (const bar of barHits) {
+        const dx = Math.max(bar.left - x, 0, x - bar.right);
+        const dy = Math.max(bar.top - y, 0, y - bar.bottom);
+        const distance = Math.hypot(dx, dy);
+        const centerDistance = Math.abs(x - (bar.left + bar.right) / 2);
+        if (distance < nearest || (distance === nearest && centerDistance < nearestCenter)) {
+          nearest = distance;
+          nearestCenter = centerDistance;
+          hit = bar;
+        }
+      }
+    }
+    if (!hit) return false;
+    const strengths = hit.label === "笔" ? strokeStrengths : segmentStrengths;
+    const divergences = hit.label === "笔" ? strokeDivergenceEnds : segmentDivergenceEnds;
+    const current = strengths[hit.index];
+    const previous = hit.index >= 2 && strengths[hit.index - 2].Direction === current.Direction ?
+      strengths[hit.index - 2] : null;
+    const direction = current.Direction > 0 ? "上涨" : "下跌";
+    const lines = [
+      `${direction}${hit.label}`,
+      `持续周期：${current.End.Index - current.Start.Index + 1}`,
+      `当前力度：${strengthFormat.format(current.Magnitude)}`,
+      `前一同向${hit.label}力度：${previous ? strengthFormat.format(previous.Magnitude) : "--"}`,
+      `背驰：${previous ? (divergences.has(current.End.Index) ? "是" : "否") : "无法判断"}`
+    ];
+    state.hover = -1;
+    state.selection = { label: hit.label, index: hit.index };
+    detail.textContent = lines.join(" ");
+    showTooltip(event, lines);
+    schedule();
+    return true;
+  }
   function showCandle(event) {
     const rect = canvas.getBoundingClientRect();
     const x = event.clientX - rect.left, y = event.clientY - rect.top;
     if (x < plot.left || x > plot.right || y < plot.top || y > plot.bottom) {
       clearHover();
     } else {
+      state.selection = null;
       const bounds = horizontalBounds();
       const fraction = clamp((x - bounds.left) / (bounds.right - bounds.left), 0, 1);
       state.hover = state.first + Math.round(fraction * (state.end - state.first - 1));
@@ -764,14 +850,7 @@ function initializeChart(root) {
         `涨跌 ${change > 0 ? "+" : ""}${change.toFixed(2)}%` : "涨跌 --";
       const values = [`开 ${c.Open}`, `高 ${c.High}`, `低 ${c.Low}`, `收 ${c.Close}`, changeLabel];
       detail.textContent = `${label} ${values.join(" ")}`;
-      tooltip.textContent = [label, ...values].join("\n");
-      tooltip.hidden = false;
-      const chartBounds = chart.getBoundingClientRect();
-      const px = event.clientX - chartBounds.left, py = event.clientY - chartBounds.top;
-      const left = px + 12 + tooltip.offsetWidth <= chart.clientWidth ? px + 12 : px - tooltip.offsetWidth - 12;
-      const top = py + 12 + tooltip.offsetHeight <= chart.clientHeight ? py + 12 : py - tooltip.offsetHeight - 12;
-      tooltip.style.left = chart.scrollLeft + clamp(left, 0, Math.max(0, chart.clientWidth - tooltip.offsetWidth)) + "px";
-      tooltip.style.top = chart.scrollTop + clamp(top, 0, Math.max(0, chart.clientHeight - tooltip.offsetHeight)) + "px";
+      showTooltip(event, [label, ...values]);
     }
     schedule();
   }
@@ -785,15 +864,14 @@ function initializeChart(root) {
       state.drag = {
         pointerId: remaining.pointerId, pointerType: "touch", x: remaining.x, y: remaining.y,
         currentX: remaining.x, currentY: remaining.y,
-        first: state.first, count: state.end - state.first, moved: true
+        first: state.first, count: state.end - state.first, moved: true, inPlot: true
       };
       return;
     }
     if (event.pointerId !== drag.pointerId) return;
     state.drag = null;
-    if (drag.pointerType === "touch" && !drag.moved &&
-        Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 5) {
-      showCandle(event);
+    if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 5) {
+      if (!selectMovement(event) && drag.pointerType === "touch") showCandle(event);
       return;
     }
     schedule();
@@ -824,6 +902,10 @@ function initializeChart(root) {
   };
   root.ownerDocument.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
+    if (state.selection) {
+      clearHover();
+      schedule();
+    }
     if (!state.drag) return;
     event.preventDefault();
     cancelActiveDrag();

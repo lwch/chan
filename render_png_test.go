@@ -267,6 +267,36 @@ func TestDrawStrokeStrengthDivergence(t *testing.T) {
 	}
 }
 
+func TestDrawStrokeStrengthBarsWithoutValues(t *testing.T) {
+	face, err := fontFace(divergenceFont)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	for _, scale := range []float64{1, 2} {
+		t.Run(fmt.Sprint(scale), func(t *testing.T) {
+			img := image.NewRGBA(image.Rect(0, 0, 800, 500))
+			draw.Draw(img, img.Bounds(), image.NewUniform(chartWhite), image.Point{}, draw.Src)
+			strengths := []StrokeStrength{
+				{Direction: Up, End: Point{Index: 1}, Magnitude: 12.34},
+				{Direction: Down, End: Point{Index: 2}, Magnitude: 56.78},
+			}
+			drawStrokeStrengthBars(img, face, strengths, map[int]bool{2: true},
+				func(index int) int { return index * 200 }, scale, 800, 90, 770, 150, 400)
+			if img.RGBAAt(200, 399) != chartUp || img.RGBAAt(400, 399) != chartDown {
+				t.Fatal("strength bars missing")
+			}
+			for y := 0; y < img.Bounds().Dy(); y++ {
+				for x := 0; x < img.Bounds().Dx(); x++ {
+					if img.RGBAAt(x, y) == chartText {
+						t.Fatalf("unexpected strength value at (%d, %d)", x, y)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDrawShowsAllInputData(t *testing.T) {
 	for _, dated := range []bool{false, true} {
 		candles := make([]Candle, 400)
